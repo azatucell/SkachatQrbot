@@ -11,6 +11,8 @@ import tempfile
 import time
 import traceback
 import uuid
+import unicodedata
+import re
 from urllib.parse import urlsplit
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -149,6 +151,7 @@ class Source:
     kind: str = "video"
     file_type: str = ""
     user_supplied: bool = False
+    is_mp3: bool = False
 
 
 class Bot(OfficeMixin):
@@ -211,6 +214,9 @@ class Bot(OfficeMixin):
         self.active_downloads: dict[int, asyncio.Task] = {}
         self.progress_tokens = {}
         self.song_choices = {}
+        self.audio_index_path=self.data/"uploaded_mp3_index.json"
+        self.audio_index=read_json(self.audio_index_path)
+        self.shazam_audio_delivered=set()
         self.archive_pending = {}
         self.bot_username = "SkachatQr_bot"
         self.archive_issue = "ARCHIVE_NOT_SELECTED"
@@ -615,13 +621,14 @@ class Bot(OfficeMixin):
                 raise MediaError("Telegram fayli to‘liq olinmadi.", "invalid_media")
             return result
 
-    def mtproto_archive_available(self,user):
-        return bool(user in self.private_users and self.archive_ready and self.archive
+    def mtproto_archive_available(self,user,peer=None):
+        allowed=user in self.private_users or isinstance(peer,str) and peer.startswith("@")
+        return bool(allowed and self.archive_ready and self.archive
                     and self.api_id and self.api_hash and self.session_string)
 
     async def permitted_mtproto_archive(self,user:int,peer:str|int,msg_id:int)->bool:
         """Use an authorized session only for normal, transferable Telegram posts."""
-        if not self.mtproto_archive_available(user):return False
+        if not self.mtproto_archive_available(user,peer):return False
         if str(peer)==str(self.archive) and user!=self.admin:
             raise MediaError("Private archive access denied.","telegram_access")
         try:
@@ -635,6 +642,7 @@ class Bot(OfficeMixin):
                 # A session's own membership does not authorize another
                 # requester's access to private channels.
                 if not getattr(chat,"username",None):
+                    if user not in self.private_users:raise MediaError("Private access not authorized.","telegram_access",reason="CHANNEL_ACCESS_REQUIRED")
                     member=await client.get_chat_member(peer,user)
                     status=getattr(getattr(member,"status",None),"value",getattr(member,"status",None))
                     if status not in {"creator","owner","administrator","member"} and not (status=="restricted" and getattr(member,"is_member",False)):
@@ -735,6 +743,46 @@ class Bot(OfficeMixin):
         # No getFile or FFmpeg: native Telegram forwarding keeps the original,
         # including very large documents, without a host upload/download.
         self.remember(user, source)
+        if source.is_mp3:
+            self.index_uploaded_mp3(user,source,original_audio.get("title"),original_audio.get("performer"))
+
+    @staticmethod
+    def song_key(title,artist):
+        def normalized(value):
+            s=unicodedata.normalize("NFKC",str(value or "")).casefold()
+            s=re.sub(r"['’‘ʻʼ]", "", s)
+            return " ".join(re.findall(r"\w+",s))
+        name,performer=normalized(title),normalized(artist)
+        return name+"|"+performer if name and performer else ""
+
+    def index_uploaded_mp3(self,user,source,title,artist):
+        key=self.song_key(title,artist)
+        if not (key and source.user_supplied and source.is_mp3 and source.kind=="audio" and source.file_type=="audio" and source.file_id):return
+        uid=str(user)
+        bucket=self.audio_index.get(uid)
+        if not isinstance(bucket,dict):bucket={}
+        bucket[key]={"file_id":source.file_id,"archive_message":int(source.archive_message or 0),
+                     "peer":str(source.peer or ""),"saved":time.time()}
+        if len(bucket)>100:
+            bucket=dict(sorted(bucket.items(),key=lambda x:x[1].get("saved",0) if isinstance(x[1],dict) else 0,reverse=True)[:100])
+        self.audio_index[uid]=bucket
+        if len(self.audio_index)>200:self.audio_index.pop(next(iter(self.audio_index)))
+        try:atomic_json(self.audio_index_path,self.audio_index)
+        except OSError:LOG.warning("Could not save user MP3 index")
+
+    async def deliver_uploaded_mp3(self,user,title,artist):
+        bucket=self.audio_index.get(str(user)) or {}
+        entry=bucket.get(self.song_key(title,artist)) if isinstance(bucket,dict) else None
+        if not isinstance(entry,dict) or not entry.get("file_id"):return False
+        if self.archive_ready and str(entry.get("peer"))==str(self.archive) and int(entry.get("archive_message") or 0)>0:
+            try:
+                await self.api("copyMessage",{"chat_id":user,"from_chat_id":self.archive,"message_id":int(entry["archive_message"])})
+                return True
+            except Exception:pass
+        try:
+            await self.api("sendAudio",{"chat_id":user,"audio":entry["file_id"]})
+            return True
+        except Exception:return False
 
     async def resolve_source(self, user: int, work: Path) -> Path:
         self.purge_cache()
@@ -833,6 +881,9 @@ class Bot(OfficeMixin):
         artist=str(info.get("artist") or "").strip()[:160]
         if not title:
             raise MediaError("Shazam metadata not available.","extractor",reason="SHAZAM_METADATA")
+        if await self.deliver_uploaded_mp3(user,title,artist):
+            self.shazam_audio_delivered.add(user)
+            return
         if not await self.tell(user,"🎵 "+title+("\n"+artist if artist else "")):
             raise MediaError("Track metadata could not be delivered.","telegram")
         # The next uploaded media file can be converted to MP3; never obtain
@@ -920,6 +971,9 @@ class Bot(OfficeMixin):
         token=uuid.uuid4().hex[:12]
         if len(self.song_choices)>=1000:self.song_choices.pop(next(iter(self.song_choices)))
         source=self.last.get(user)
+        recognized=[item for item in items if item["origin"]=="recognized"]
+        if source and len(recognized)==1:
+            self.index_uploaded_mp3(user,source,recognized[0]["title"],recognized[0]["artist"])
         self.song_choices[user]=(token,now+900,items,source.stamp if source and source.user_supplied else None)
         l=lambda key:self.office_label(user,key)
         lines=[l("song_title")]
@@ -945,6 +999,7 @@ class Bot(OfficeMixin):
         if not 0<=index<len(entry[2]):return
         if not await self.subscription_allowed(user):return
         item=entry[2][index]
+        if await self.deliver_uploaded_mp3(user,item["title"],item["artist"]):return
         text=f'🎵 {item["title"]}\n{item["artist"]}'
         if item["album"]:text+="\n"+item["album"]
         l=lambda k:self.office_label(user,k)
@@ -956,7 +1011,7 @@ class Bot(OfficeMixin):
         if uploaded:
             text+="\n\n"+l("song_audio_help")
             rows.append([{"text":l("song_audio"),"callback_data":"song_audio:"+entry[0]}])
-        elif url:text+="\n\n"+l("song_link_help")
+        else:text+="\n\n"+l("song_library_missing")+"\n"+l("shazam_upload")
         await self.tell(user,text,markup={"inline_keyboard":rows} if rows else None)
         # Auto-extract only from the file this user provided, and only when
         # the selected actual recognition is the sole recognized track.
@@ -1038,12 +1093,16 @@ class Bot(OfficeMixin):
             await asyncio.sleep(0.3)
             await progress.close()
             if service=="shazam_lookup":
-                await self.show_screen(user,"waiting",self.office_label(user,"shazam_upload"))
-                self.pending_shazam_upload.add(user)
+                if user in self.shazam_audio_delivered:
+                    self.shazam_audio_delivered.discard(user)
+                    await self.show_screen(user,"main",self.t(user,"menu"))
+                else:
+                    await self.show_screen(user,"waiting",self.office_label(user,"shazam_upload"))
+                    self.pending_shazam_upload.add(user)
             elif self.last.get(user) and self.last[user].kind in {"video","audio"}:
                 await self.show_screen(user,"result")
             else:
-                await self.show_screen(user,"main",self.t(user,"done"))
+                await self.show_screen(user,"main",self.t(user,"menu"))
         except asyncio.CancelledError:
             await progress.close()
             await self.show_screen(user,"main",self.t(user,"cancel"))
@@ -1083,7 +1142,6 @@ class Bot(OfficeMixin):
             return
         if not await self.subscription_allowed(user):
             return
-        await self.clear_screen(user)
         task = asyncio.create_task(self.run_job(user, func, service, request))
         self.active_downloads[user] = task
         def finished(done):
@@ -1095,6 +1153,8 @@ class Bot(OfficeMixin):
         if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post"):
             raise MediaError("Protected file.", "protected")
         source.user_supplied=True
+        original_audio=message.get("audio") or {}
+        source.is_mp3=bool(original_audio and (str(original_audio.get("mime_type") or "").lower()=="audio/mpeg" or source.filename.lower().endswith(".mp3")))
         await report_progress("telegram_fetch",None)
         if self.archive_ready:
             archive = self.archive
@@ -1112,6 +1172,7 @@ class Bot(OfficeMixin):
             if user == self.admin:
                 await self.tell(user, UI[self.language(user)]["archive_missing"])
         self.remember(user, source)
+        self.index_uploaded_mp3(user,source,original_audio.get('title'),original_audio.get('performer'))
 
     async def handle_callback(self, callback: dict) -> None:
         user = int(callback["from"]["id"])
@@ -1186,11 +1247,11 @@ class Bot(OfficeMixin):
         if await self.office_handle(user,message,text,command):
             return
         if message.get("chat_shared"):
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.select_archive(user,message["chat_shared"])
             return
         if command == "/cancel" or any(text == labels[4] for labels in BUTTONS.values()):
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             task = self.active_downloads.get(user)
             if task and not task.done():
                 task.cancel()
@@ -1225,7 +1286,7 @@ class Bot(OfficeMixin):
         old_labels={"audio":{"🎧 Audio alıw","🎧 Audio olish"},"note":{"🎥 Video xabar","🎥 Видеосообщение"},"recognize":set()}
         for kind, index in [("audio", 0), ("note", 1), ("recognize", 2)]:
             if command == "/" + kind or text in old_labels[kind] or any(text == labels[index] for labels in BUTTONS.values()):
-                await self.delete_ui_message(user,message.get("message_id"))
+                self.defer_ui_press(user,message.get("message_id"))
                 url = extract_url(suffix) if kind == "audio" else None
                 if url:
                     await self.start_job(user, lambda work: self.handle_link(user, url, work, audio=True), "audio", request_host(url))

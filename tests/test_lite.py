@@ -497,6 +497,41 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(exc.exception.public_ref,"jNQXAC9IVRw")
             worker.assert_awaited_once()
 
+    async def test_user_uploaded_mp3_exact_match_never_cross_user(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10012345",
+        },clear=True):
+            bot=Bot(None);bot.archive_ready=True
+            bot.api=AsyncMock(side_effect=[{"message_id":31},{"message_id":32}])
+            msg={"message_id":20,"audio":{"file_id":"user-mp3","file_name":"original.mp3","mime_type":"audio/mpeg","title":"Yoring Bölay","performer":"G'aybulla Tursunov"}}
+            await bot.accept_attachment(9,msg,bot.source_from_message(msg),Path(folder))
+            restored=Bot(None);restored.archive_ready=True;restored.api=AsyncMock(return_value={"message_id":50})
+            self.assertFalse(await restored.deliver_uploaded_mp3(8,"Yoring Bölay","G‘aybulla Tursunov"))
+            restored.api.assert_not_awaited()
+            self.assertTrue(await restored.deliver_uploaded_mp3(9,"Yoring Bölay","G‘aybulla Tursunov"))
+            restored.api.assert_awaited_once_with("copyMessage",{"chat_id":9,"from_chat_id":restored.archive,"message_id":31})
+            restored.api.reset_mock()
+            source=Source(time.time(),file_id="external",file_type="audio",kind="audio",is_mp3=True)
+            restored.index_uploaded_mp3(9,source,"Another","Artist")
+            self.assertFalse(await restored.deliver_uploaded_mp3(9,"Another","Artist"))
+            restored.api.assert_not_awaited()
+
+    async def test_failed_menu_transition_preserves_input(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.languages["9"]="uz"
+            bot.api=AsyncMock(return_value={"message_id":35})
+            await bot.show_screen(9,"main")
+            bot.api=AsyncMock(side_effect=TelegramError(400,"failed"))
+            await bot.handle({"message":{"chat":{"id":9,"type":"private"},"message_id":12,"text":bot.office_label(9,"save")}})
+            self.assertEqual(bot.office_screens[9],"main")
+            self.assertFalse(any(call.args[0]=="deleteMessage" for call in bot.api.await_args_list))
+            self.assertIn(12,bot.pending_ui_presses[9])
+            bot.api=AsyncMock(return_value={"message_id":36})
+            await bot.show_screen(9,"save")
+            self.assertTrue(any(call.args[0]=="deleteMessage" and call.args[1]["message_id"]==12 for call in bot.api.await_args_list))
+
     async def test_authorized_mtproto_native_archive_fallback(self):
         from types import SimpleNamespace as S
         from unittest.mock import MagicMock
@@ -682,6 +717,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             calls=[(c.args[0],c.args[1]) for c in bot.api.await_args_list]
             self.assertIn(("deleteMessage",{"chat_id":8,"message_id":12}),calls)
             self.assertIn(("deleteMessage",{"chat_id":8,"message_id":35}),calls)
+            self.assertLess(next(i for i,(method,payload) in enumerate(calls) if method=="sendMessage" and payload["text"]==bot.office_label(8,"support")),calls.index(("deleteMessage",{"chat_id":8,"message_id":12})))
             await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":13,"text":"Hello admin"}})
             self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 and "Hello admin" in c.args[1]["text"] for c in bot.api.await_args_list))
 
@@ -734,13 +770,13 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             progress=Progress(bot,8,"download")
             await progress.open()
             await progress.update("download",43,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"⬇️ Júklenip atır — 43%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"Júklenip atır — 43%")
             await progress.update("convert",2,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"⚙️ Qayta islenip atır — 43%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"Júklenip atır — 43%")
             await progress.update("download",100,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"⬇️ Júklenip atır — 99%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"Júklenip atır — 99%")
             await progress.update("complete",100,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"✅ Tayar — 100%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"Júklenip atır — 100%")
             await progress.close()
             self.assertIsNone(progress.message_id)
 

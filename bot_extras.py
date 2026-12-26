@@ -106,23 +106,7 @@ class Progress:
         self.current_stage = "working"
 
     def render(self, stage, percent):
-        lang=self.bot.language(self.user)
-        labels=EXTRA[lang]
-        if stage=="complete":
-            label={"kaa":"✅ Tayar","uz":"✅ Tayyor","ru":"✅ Готово"}[lang]
-        elif stage in {"download","telegram_fetch","instagram_transfer","platform_download"} or stage=="working" and self.service in {"download","telegram_file"}:
-            label="⬇️ "+labels["download"]
-        elif stage=="upload":
-            label="📤 "+labels["upload"]
-        elif stage=="convert":
-            label="⚙️ "+labels["convert"]
-        elif stage in {"recognize","recognition"}:
-            label="🎵 "+labels["recognize"]
-        elif stage=="queued":
-            label=labels["queued"]
-        else:
-            label="⏳ "+labels["working"]
-        return f"{label} — {max(0,min(100,int(percent or 0)))}%"
+        return f"{EXTRA[self.bot.language(self.user)]['download']} — {max(0,min(100,int(percent or 0)))}%"
 
     def markup(self):
         return {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel:"+self.token}]]}
@@ -133,6 +117,9 @@ class Progress:
         result = await self.bot.tell(self.user, self.render(self.current_stage, 0), markup=self.markup())
         if isinstance(result, dict):
             self.message_id = result.get("message_id")
+            if self.message_id:
+                await self.bot.clear_screen(self.user)
+                await self.bot.flush_ui_presses(self.user)
         self.stage,self.last=self.current_stage,time.monotonic()
 
     async def update(self, stage, percent=None, force=False):

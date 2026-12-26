@@ -109,6 +109,14 @@ for lang,labels in {
     LABELS[lang].update(labels)
     LABELS[lang]["save_intro"]+="\n\n🔎 "+labels["shazam_link"]+"\n🎧 "+labels["shazam_upload"]
 
+for lang,copy in {
+ "kaa":{"song_library_missing":"Siz jibergen MP3 fayllar arasında bul qosıq tabılmadı.","song_library_info":"Aldın jibergen MP3 fayllarıńızdı qosıq atı boyınsha qayta alıw."},
+ "uz":{"song_library_missing":"Siz yuborgan MP3 fayllari orasida bu qo‘shiq topilmadi.","song_library_info":"Avval yuborgan MP3 fayllarni qo‘shiq nomi bo‘yicha qayta olish."},
+ "ru":{"song_library_missing":"Эта песня не найдена среди отправленных вами MP3.","song_library_info":"Получение ранее отправленных вами MP3 по названию песни."}
+}.items():
+    LABELS[lang].update(copy)
+    LABELS[lang]["save_intro"]+="\n🎵 "+copy["song_library_info"]
+
 LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷🇺 Русский":"ru"}
 LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
 RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
@@ -181,6 +189,7 @@ class OfficeMixin:
         raw=read_json(self.office_message_path)
         self.office_messages={int(k):v for k,v in raw.items() if str(k).isdigit() and isinstance(v,int) and v>0}
         self.office_locks={}
+        self.pending_ui_presses={}
         self.support_last = {}
         self.pending_tool = {}
         self.pending_shazam_upload=set()
@@ -361,6 +370,16 @@ class OfficeMixin:
             try:await self.api("deleteMessage",{"chat_id":user,"message_id":mid},timeout=8)
             except Exception:pass
 
+    def defer_ui_press(self,user,mid):
+        if isinstance(mid,int) and mid>0:
+            pending=self.pending_ui_presses.setdefault(user,[])
+            if mid not in pending:pending.append(mid)
+            if len(pending)>10:del pending[:-10]
+
+    async def flush_ui_presses(self,user):
+        for mid in self.pending_ui_presses.pop(user,[]):
+            await self.delete_ui_message(user,mid)
+
     async def clear_screen(self,user):
         async with self.office_locks.setdefault(user,asyncio.Lock()):
             mid=self.office_messages.pop(user,None)
@@ -376,7 +395,7 @@ class OfficeMixin:
         if self.is_admin(user) and screen not in {"broadcast_input","broadcast_preview"}:self.broadcast_pending=None
         l=lambda k:self.office_label(user,k)
         if text is None:
-            text={"main":l("intro"),"save":l("save_intro"),"extra":l("extra"),"result":self.t(user,"done"),
+            text={"main":l("intro"),"save":l("save_intro"),"extra":l("extra"),"result":l("pick"),
                   "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
                   "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
@@ -402,6 +421,7 @@ class OfficeMixin:
                 self.office_messages[user]=msg["message_id"]
                 self.save_ui_messages()
                 if previous!=msg["message_id"]:await self.delete_ui_message(user,previous)
+                await self.flush_ui_presses(user)
 
     async def subscription_allowed(self,user,*,show=True):
         sub=self.office_settings["subscription"]
@@ -452,7 +472,7 @@ class OfficeMixin:
         l=lambda k:self.office_label(user,k)
         shared=message.get("chat_shared")
         if shared and shared.get("request_id")==SUB_REQUEST_ID:
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.select_subscription(user,shared)
             return True
         if message.get("chat_shared"):return False
@@ -461,31 +481,31 @@ class OfficeMixin:
             if selected:
                 self.languages[str(user)]=selected
                 self._office_save(self.languages_path,self.languages)
-                await self.delete_ui_message(user,message.get("message_id"))
+                self.defer_ui_press(user,message.get("message_id"))
                 await self.show_screen(user,"main",greet=True)
             else:
                 await self.show_screen(user,"language",greet=True)
             return True
         if message.get("text") and (command in RETIRED_COMMANDS or selected or text in {b[3] for b in self._office_buttons.values()}):
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.show_screen(user,"main")
             return True
         if screen in {"archive_manual","subscription_manual"} and self.is_admin(user) and text!=self.t(user,"menu") and command not in {"/start","/menu"}:
             candidate=channel_from_message(message)
             if not candidate:
                 await self.show_screen(user,screen,self.office_label(user,"manual_prompt"));return True
-            if message.get("text"):await self.delete_ui_message(user,message.get("message_id"))
+            if message.get("text"):self.defer_ui_press(user,message.get("message_id"))
             if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
             else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
             return True
         if not message.get("text"):return False
         if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
-            if text and message.get("text"):await self.delete_ui_message(user,message.get("message_id"))
+            if text and message.get("text"):self.defer_ui_press(user,message.get("message_id"))
             if str(user) not in self.languages:await self.show_screen(user,"language",greet=True)
             else:await self.show_screen(user,"main",greet=command=="/start")
             return True
         if screen=="broadcast_input" and self.is_admin(user):
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.broadcast_preview(user,text)
             return True
         # Only textual messages may be menu presses; never delete user media.
@@ -497,7 +517,7 @@ class OfficeMixin:
         if command in {"/status","/errors","/help"}:
             action={"/status":"status","/errors":"errors","/help":"help"}[command]
         if action or text in PLATFORMS:
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors","manual","broadcast","maintenance","maintenance_on","maintenance_off"} and not self.is_admin(user):
                 await self.show_screen(user,"main")
                 return True
@@ -550,7 +570,7 @@ class OfficeMixin:
             try:
                 await self.api("sendMessage",{"chat_id":self.admin,"text":f'✉️ Support\nUser: {user}\n\n{text[:3000]}'})
                 self.support_last[user]=time.monotonic()
-                await self.delete_ui_message(user,message.get("message_id"))
+                self.defer_ui_press(user,message.get("message_id"))
                 await self.show_screen(user,"main",l("sent"))
             except Exception:
                 await self.show_screen(user,"support",l("support_unavailable"))
@@ -567,18 +587,18 @@ class OfficeMixin:
             if not sep or not valid or not 1<=len(name)<=45 or name in reserved or name.startswith("/") or "\n" in name or name in services or len(services)>=20:
                 await self.show_screen(user,"add_service",l("add_bad")+"\n\n"+l("add_prompt"));return True
             services[name]=kind;self.save_office()
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.show_screen(user,"services",l("added"))
             return True
         service_name=next((name for name,kind in self.office_settings["services"].items()
                            if text in {name,self.custom_label(name,kind)}),None)
         if screen=="remove_service" and self.is_admin(user) and service_name:
             self.office_settings["services"].pop(service_name);self.save_office()
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             await self.show_screen(user,"services",l("removed"));return True
         custom=self.office_settings["services"].get(service_name)
         if custom and screen=="extra":
-            await self.delete_ui_message(user,message.get("message_id"))
+            self.defer_ui_press(user,message.get("message_id"))
             if not await self.subscription_allowed(user):return True
             if custom=="save":await self.show_screen(user,"save")
             elif custom in {"audio","note","recognize"}:
@@ -586,7 +606,6 @@ class OfficeMixin:
                     self.pending_tool[user]=custom
                     await self.show_screen(user,"waiting",l("no_source"))
                 else:
-                    await self.clear_screen(user)
                     await self.start_job(user,lambda work:self.transform(user,work,custom),custom)
             else:await self.show_screen(user,"waiting",text+"\n\n"+custom)
             return True
