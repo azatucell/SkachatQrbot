@@ -15,6 +15,7 @@ from main import Bot, Source, ConfigurationError, load_configuration
 from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
+    probe_media, ensure_iphone_video, progress_percent, direct_target, PublicResolver,
 )
 
 
@@ -65,6 +66,16 @@ class URLTests(unittest.TestCase):
         self.assertIn("filesize<=?12345", selector)
         self.assertIn("[vcodec!=?none][acodec!=?none]", selector)
 
+    def test_direct_target_rejects_local(self):
+        for url in ["http://127.0.0.1/a.mp4","http://[::1]/video","http://169.254.169.254/a","https://user:password@example.org/a","http://localhost/test","http://example.org:8080/a"]:
+            with self.assertRaises(MediaError):
+                direct_target(url)
+        self.assertEqual(direct_target("https://example.org/a.mp4"),"example.org")
+
+    def test_progress_percent(self):
+        self.assertEqual(progress_percent("SKACHAT_PROGRESS  47.5%"),47)
+        self.assertIsNone(progress_percent("private message"))
+
     def test_size_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "test"
@@ -92,13 +103,19 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(30)
             await bot.start_job(1, slow)
             await asyncio.sleep(0.02)
-            first = bot.task
+            first = bot.active_downloads[1]
             await bot.start_job(2, slow)
-            self.assertIs(bot.task, first)
-            self.assertEqual(bot.owner, 1)
-            bot.task.cancel()
-            await bot.task
-            self.assertIsNone(bot.owner)
+            second = bot.active_downloads[2]
+            self.assertIsNot(first, second)
+            await bot.start_job(1, slow)
+            self.assertIs(bot.active_downloads[1], first)
+            first.cancel()
+            await first
+            self.assertFalse(second.cancelled())
+            second.cancel()
+            await asyncio.gather(second, return_exceptions=True)
+            await asyncio.sleep(0)
+            self.assertEqual(bot.active_downloads, {})
 
     async def test_private_link_denied(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -121,6 +138,63 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot.api.assert_awaited_once_with("forwardMessage", {"chat_id": 2, "from_chat_id": "@publictest", "message_id": 1})
             self.assertEqual(bot.last[2].file_id, "example")
 
+    async def test_source_persist_and_users_isolated(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN": "12345:fake", "SKACHATQR_DATA_DIR": folder,
+        }, clear=True):
+            bot = Bot(None)
+            bot.remember(1, Source(1, file_id="first", archive_message=12))
+            bot.remember(2, Source(1, file_id="second", archive_message=13))
+            restored = Bot(None)
+            self.assertEqual(restored.last[1].file_id, "first")
+            self.assertEqual(restored.last[2].archive_message, 13)
+
+    async def test_language_callback_and_persistence(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN": "12345:fake", "SKACHATQR_DATA_DIR": folder,
+        }, clear=True):
+            bot = Bot(None)
+            bot.api = AsyncMock(return_value={})
+            await bot.handle({"message":{"chat":{"id":3,"type":"private"},"text":"/start","from":{"first_name":"Test"}}})
+            self.assertIn("inline_keyboard",bot.api.await_args.args[1]["reply_markup"])
+            await bot.handle({"callback_query":{"id":"x","from":{"id":3,"first_name":"Test"},"data":"lang:ru"}})
+            self.assertEqual(Bot(None).language(3),"ru")
+
+    async def test_private_archive_delivery(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder, "ARCHIVE_CHANNEL_ID":"-100123456789",
+        }, clear=True):
+            bot=Bot(None)
+            bot.archive_ready=True
+            bot.api=AsyncMock(return_value={"message_id":8})
+            bot.send_file=AsyncMock(return_value={"message_id":7,"video":{"file_id":"abc","file_size":12}})
+            path=Path(folder)/"sample.mp4"
+            path.write_bytes(b"test-media")
+            with patch("main.probe_media", new=AsyncMock(return_value={"streams":[{"codec_type":"video"}]})), patch("main.ensure_iphone_video", new=AsyncMock(return_value=path)):
+                await bot.publish_media(4,path,Path(folder))
+            self.assertEqual(bot.last[4].archive_message,7)
+            bot.api.assert_awaited_once_with("copyMessage", {"chat_id":4,"from_chat_id":"-100123456789","message_id":7})
+
+    async def test_archive_public_rejected(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-100123456789",
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(return_value={"type":"channel","username":"public"})
+            self.assertFalse(await bot.check_archive(1))
+
+    async def test_admin_diagnostics_redaction(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder, "ADMIN_ID":"1",
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(return_value={})
+            await bot.record_error(2,"download",ValueError("secret-token"))
+            self.assertNotIn("secret-token",str(bot.errors))
+            item=next(iter(bot.errors.values()))
+            await bot.handle_callback({"id":"x","data":"err:"+item["id"],"from":{"id":2}})
+            self.assertEqual(bot.api.await_count,1)
+
     async def test_download_retry_lower_quality(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
@@ -142,6 +216,17 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(MediaError):
                     await download_web("https://youtube.com/test", Path(folder), max_bytes=MIB, height=480, seconds=60, timeout=30, allowed=DEFAULT_DOMAINS)
                 self.assertEqual(worker.await_count, 1)
+
+    async def test_process_cancel_cleanup(self):
+        import sys
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)
+            job = asyncio.create_task(run_bounded([sys.executable,"-c","import time; from pathlib import Path; time.sleep(1); Path('unexpected').write_text('bad')"],target,MIB,10))
+            await asyncio.sleep(0.1)
+            job.cancel()
+            await asyncio.gather(job,return_exceptions=True)
+            await asyncio.sleep(1.1)
+            self.assertFalse((target/"unexpected").exists())
 
     async def test_process_limit(self):
         import sys
@@ -173,9 +258,9 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             url = f"http://127.0.0.1:{server.server_port}/test.mp4"
             try:
                 # Bypass URL validation ONLY in this test for its own synthetic silent clip.
-                with patch("media.validate_web_url", new=AsyncMock(return_value=url)):
+                with patch("media.validate_web_url", new=AsyncMock(return_value=url)), patch("media.direct_target", return_value="127.0.0.1"):
                     result = await download_web(url, work, max_bytes=5*MIB, height=480,
-                                                seconds=60, timeout=30, allowed=DEFAULT_DOMAINS)
+                                                seconds=60, timeout=30, allowed=("127.0.0.1",))
                 self.assertEqual(result.read_bytes(), original.read_bytes())
             finally:
                 await asyncio.to_thread(server.shutdown)
@@ -193,8 +278,26 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                             "-shortest", "-c:v", "libx264", "-threads", "1",
                             "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)], check=True)
             self.assertTrue((await convert_media(source, work, "audio", 5*MIB, 30)).is_file())
-            self.assertTrue((await convert_media(source, work, "note", 5*MIB, 30)).is_file())
+            note = await convert_media(source, work, "note", 5*MIB, 30)
+            ni = await probe_media(note)
+            stream = next(s for s in ni["streams"] if s["codec_type"]=="video")
+            self.assertEqual((stream["width"], stream["height"]), (480,480))
+            self.assertEqual(stream["r_frame_rate"], "30/1")
+            iphone = await ensure_iphone_video(source, work, 5*MIB, 30)
+            demux = await probe_media(iphone)
+            video = next(s for s in demux["streams"] if s["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(160,120))
+            self.assertEqual(video["codec_name"], "h264")
+            self.assertEqual(video["pix_fmt"], "yuv420p")
             self.assertTrue((await convert_media(source, work, "recognize", 5*MIB, 30)).is_file())
+            silent = work / "silent.avi"
+            subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","color=red:s=120x160:d=1","-c:v","mpeg4","-threads","1",str(silent)],check=True)
+            converted = await ensure_iphone_video(silent, work, 5*MIB, 30)
+            data = await probe_media(converted)
+            video = next(s for s in data["streams"] if s["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(120,160))
+            self.assertEqual(video["codec_name"],"h264")
+            self.assertFalse(any(s["codec_type"]=="audio" for s in data["streams"]))
 
 
 if __name__ == "__main__":

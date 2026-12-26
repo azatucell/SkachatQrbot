@@ -1,4 +1,4 @@
-# SkachatQr Lite
+# SkachatQr
 
 Bot-Hosting.net kabi kichik RAM'li Python hosting uchun Telegram media bot. Qayta yozilgan versiya: trading/signallar, watermark/logo, self-hosted Telegram Bot API, Node/npm kompilyatsiyasi olib tashlandi.
 
@@ -22,7 +22,7 @@ Bot-Hosting.net kabi kichik RAM'li Python hosting uchun Telegram media bot. Qayt
 | ARCHIVE_CHANNEL_ID | Ixtiyoriy: bot ham admin bo'lgan arxiv kanalining -100... ID si; server-side nusxalash uchun |
 | ALLOWED_TELEGRAM_USERS | Xususiy kanal havolasiga ruxsatli Telegram ID lar, vergul bilan |
 | MAX_MEDIA_MB | 45 (1–48) |
-| MAX_VIDEO_HEIGHT | 480 (144–720) |
+| MAX_VIDEO_HEIGHT | 1080 (144–1080) |
 | MAX_DURATION_SECONDS | 900 |
 | JOB_TIMEOUT_SECONDS | 420 |
 | CACHE_MB | 150 |
@@ -42,11 +42,11 @@ Bot-Hosting.net kabi kichik RAM'li Python hosting uchun Telegram media bot. Qayt
 
 ## Xotira va limitlar
 
-Bitta bot jarayoni, **bitta global yuklash yoki konvertatsiya**. yt-dlp va FFmpeg alohida jarayonda; FFmpeg 1 thread; parallel fragmentlar 1; fayl va ish vaqti limitlari; vaqtinchalik fayllar tozalanadi. Video standarti 480p, maksimal yuklanadigan fayl 45 MB. Juda kichik tarifda 360p, 25 MB bilan boshlash mumkin.
+Bitta bot jarayoni, **bitta og‘ir yuklash yoki konvertatsiya va har foydalanuvchi uchun mustaqil navbat**. yt-dlp va FFmpeg alohida jarayonda; FFmpeg 1 thread; parallel fragmentlar 1; fayl va ish vaqti limitlari; vaqtinchalik fayllar tozalanadi. Video standarti 1080p, maksimal yuklanadigan fayl 45 MB. Juda kichik tarifda 360p, 25 MB bilan boshlash mumkin.
 
 Bot API qabul qilingan fayllarni qayta yuklab olishda 20 MB limitiga ega. Kattaroq Telegram postlari bot orqali bevosita yoki arxiv orqali server-side nusxalanishi mumkin; bunday katta faylni konvertatsiya qilish cheklangan. Private post himoyasi va ruxsatlar chetlab o'tilmaydi. Ixtiyoriy media domenlarini qo'shishda hosting darajasida outbound private-network blokirovkasidan ham foydalaning.
 
-FFmpeg tizimda bo'lmasa imageio-ffmpeg wheel ichidagi binary ishlatiladi. Standart requirements ichida Node.js binary wheel va yt-dlp EJS mavjud; npm kompilyatsiyasi kerak emas. YouTube va boshqa saytlar server IP manzilini bloklashi yoki akkauntga kirishni so'rashi mumkin: bunday holatda bot aniq sababni ko'rsatadi va ruxsatli original faylni yuborishni tavsiya qiladi. Katta videolar uchun 360p/240p/144p sifatlariga avtomatik pasaytirish sinab ko'riladi.
+FFmpeg tizimda bo'lmasa imageio-ffmpeg wheel ichidagi binary ishlatiladi. Standart requirements ichida Node.js binary wheel va yt-dlp EJS mavjud; npm kompilyatsiyasi kerak emas. YouTube va boshqa saytlar server IP manzilini bloklashi yoki akkauntga kirishni so'rashi mumkin: bunday holatda bot aniq sababni ko'rsatadi va ruxsatli original faylni yuborishni tavsiya qiladi. Katta videolar uchun 720p/480p/360p/240p/144p sifatlariga avtomatik pasaytirish sinab ko'riladi.
 
 ## Tekshirish
 
@@ -56,3 +56,15 @@ python -m unittest discover -s tests -v
 ```
 
 Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga ruxsat va FFmpeg media konvertatsiyasini tekshiradi. Real Telegram va platforma integratsiyasi token hamda ishlab turgan host bilan alohida sinov talab qiladi.
+
+## Master yo‘riqnoma asosidagi yangilanish
+
+- Birinchi /start: tilni tanlash, ism bilan salom; til JSON faylda saqlanadi. Video tayyor bo‘lgach media menyusi va bosh menyu.
+- iPhone: MP4 / H.264 / AAC / yuv420p / avc1 / faststart; mos oqimlar qayta kodlanmaydi. Oddiy video kesilmaydi. Toq piksel o‘lchamlari kodek uchun 1 pikselgacha to‘ldirilishi mumkin. Dumaloq xabar 480×480, 30 FPS, 60 soniya.
+- Progress va bekor qilish har foydalanuvchi uchun alohida; bir og‘ir ish, 12 tagacha faol/navbatdagi so‘rov. Tugagach progress o‘chiriladi. Terminal xatolari maxfiy ma’lumotsiz saqlanadi.
+- Agar shaxsiy ARCHIVE_CHANNEL_ID konfiguratsiya qilingan va bot post yozish huquqiga ega bo‘lsa, video avval arxivga, keyin foydalanuvchiga copyMessage orqali yetkaziladi. Arxiv ishlamasa bevosita yuborish saqlanadi. Oxirgi media bog‘lanishi JSON orqali qayta ishga tushganda saqlanadi.
+- Diagnostika: maxfiy URL/kalit yoki exception qiymatini yozmaydigan stack lokatsiyalari; takroriy holatlar guruhlanadi. /admin /status /errors faqat ADMIN_ID uchun. Arxiv xatolari administrator-only callback bilan.
+- Shazam 12 soniyalik bir nechta namunani tekshiradi, faqat topilgan haqiqiy nomlarni qaytaradi (5 tagacha); mavjud bo‘lsa Shazam havolasi. Yangi qo‘shiqni MP3 sifatida tashqi saytdan olish funksiyasi yo‘q.
+- Super Download: qo‘shimcha ommaviy platformalar, xavfsiz tekshirilgan ommaviy bevosita audio/video URL va administrator tomonidan EXTRA_ALLOWED_DOMAINS orqali kiritilgan ishonchli domenlar. Xususiy tarmoq, pullik/himoyalangan/view-once mediani aylanib o‘tishga yo‘l qo‘yilmaydi.
+- Watermark/reklama funksiyasi, tugmalari va FFmpeg overlay qo‘llanilmaydi. Yuklangan asl medianing mavjud logotipi o‘zgartirilmaydi.
+- Python 3.11 joriy hostingda tekshirilgan; FFmpeg/FFprobe kerak. Joriy aiohttp Telegram Bot API va Pyrogram saqlangan. YouTube IP-login cheklovini kod orqali bartaraf etish kafolatlanmaydi.

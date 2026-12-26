@@ -1,0 +1,87 @@
+"""Localized progress, privacy-safe diagnostics and error messages."""
+from __future__ import annotations
+import time
+import traceback
+from pathlib import Path
+
+EXTRA = {
+ "kaa": {"hello":"Assalawma aleykum, {name}!","menu":"🏠 Bas menyu","cancel_button":"❌ Biykar etiw","queued":"⏳ Náwbette","queue_full":"⏳ Náwbet tolǵan. Keyinirek urınıń.","working":"Tayarlanıp atır","download":"Júklenip atır","convert":"Qayta islenip atır","upload":"Jiberilip atır","recognize":"Qosıq anıqlanıp atır","large_original":"Fayl 20 MB dan úlken. Original saqlandı, qayta islew sheklengen."},
+ "uz": {"hello":"Assalomu alaykum, {name}!","menu":"🏠 Bosh menyu","cancel_button":"❌ Bekor qilish","queued":"⏳ Navbatda","queue_full":"⏳ Navbat to‘lgan. Keyinroq urinib ko‘ring.","working":"Tayyorlanmoqda","download":"Yuklanmoqda","convert":"Qayta ishlanmoqda","upload":"Yuborilmoqda","recognize":"Qo‘shiq aniqlanmoqda","large_original":"Fayl 20 MB dan katta. Original saqlandi, qayta ishlash cheklangan."},
+ "ru": {"hello":"Здравствуйте, {name}!","menu":"🏠 Главное меню","cancel_button":"❌ Отмена","queued":"⏳ В очереди","queue_full":"⏳ Очередь заполнена. Попробуйте позже.","working":"Подготовка","download":"Загрузка","convert":"Обработка","upload":"Отправка","recognize":"Распознавание песни","large_original":"Файл больше 20 МБ. Оригинал сохранён, обработка ограничена."},
+}
+ERRORS = {
+ "size": ("Fayl shekten úlken.", "Fayl hajmi limitdan katta.", "Файл превышает допустимый размер."),
+ "protected": ("Bul media qorǵalǵan.", "Bu media himoyalangan. Yuklashga ruxsat yo‘q.", "Материал защищён от пересылки."),
+ "telegram_access": ("Kanalǵa kirıw ruqsatı joq. Fayldı jiberiń.", "Bot kanalga kira olmadi. Ruxsatli faylni yuboring.", "Нет доступа к каналу. Отправьте разрешённый файл."),
+ "platform_auth": ("Sayt bul serverge kirıwdi shekleydi.", "Sayt hostingdan kirishni cheklayapti yoki hisobga kirishni talab qilyapti.", "Сайт ограничил доступ с сервера или требует вход."),
+ "platform_block": ("Sayt waqtınsha ruqsat bermedi.", "Sayt vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring.", "Сайт временно ограничил доступ. Попробуйте позже."),
+ "unavailable": ("Media tabılmadı yamasa jabıq.", "Media topilmadi, yopiq yoki o‘chirilgan.", "Материал недоступен, закрыт или удалён."),
+ "timeout": ("Waqıt tamamlandı.", "Yuklash vaqti tugadi.", "Время обработки истекло."),
+ "network": ("Sayt penen baylanıs úzildi.", "Sayt bilan aloqa uzildi.", "Соединение с сайтом прервано."),
+ "no_source": ("Aldın video yamasa audio jiberiń.", "Avval video yoki audio yuboring.", "Сначала отправьте видео или аудио."),
+ "no_audio": ("Audio joq.", "Videoda audio yo‘li yo‘q.", "В видео нет аудиодорожки."),
+ "no_video": ("Video joq.", "Faylda video yo‘li yo‘q.", "В файле нет видеодорожки."),
+ "conversion": ("Media qayta islenbedi.", "Media formatini qayta ishlab bo‘lmadi.", "Не удалось преобразовать формат."),
+ "original_only": ("Original saqlandı. 20 MB dan úlken fayl qayta islenbeydi.", "Original fayl saqlandi. 20 MB dan kattaroq mediani qayta ishlash cheklangan.", "Оригинал сохранён. Обработка файлов больше 20 МБ ограничена."),
+ "unsupported": ("Bul bette media fayl tabılmadı.", "Bu saytda bevosita yuklanadigan media topilmadi.", "Прямая ссылка на медиа не найдена."),
+ "invalid_url": ("Nadurıs yamasa ruqsat joq silteme.", "Havola noto‘g‘ri yoki ruxsat berilmagan.", "Некорректная или запрещённая ссылка."),
+ "invalid_media": ("Media tolıq emes yamasa nadurıs.", "Fayl to‘liq emas yoki yaroqsiz.", "Файл неполный или повреждён."),
+ "disk": ("Serverde bos orın jetispeydi.", "Serverda disk joyi yetarli emas.", "На сервере недостаточно места."),
+ "runtime": ("Media xızmeti házir tayar emes.", "Media xizmati hozir mavjud emas.", "Сервис обработки пока недоступен."),
+ "telegram": ("Telegram media faylǵa ruqsat bermedi.", "Telegram faylni olish yoki yuborishga ruxsat bermadi.", "Telegram не разрешил получить или отправить файл."),
+ "media_error": ("Media tayarlanbadı. Siltemeni tekseriń.", "Media tayyorlanmadi. Havola yoki faylni tekshiring.", "Не удалось обработать медиа. Проверьте ссылку или файл."),
+}
+
+def error_text(lang, code):
+    item = ERRORS.get(code, ERRORS["media_error"])
+    return item[{"kaa":0,"uz":1,"ru":2}.get(lang,1)]
+
+def progress_bar(percent):
+    n = min(10, max(0, int(percent)//10))
+    return "█"*n + "░"*(10-n)
+
+def safe_traceback(exc):
+    # Stack locations without exception strings, arguments or source lines.
+    frames = traceback.extract_tb(exc.__traceback__)
+    return "\n".join(f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in frames[-24:]) or type(exc).__name__
+
+class Progress:
+    def __init__(self, bot, user, service):
+        self.bot, self.user, self.service = bot, user, service
+        self.message_id = None
+        self.stage, self.percent, self.last = None, None, 0.
+
+    def render(self, stage, percent):
+        service = {"download":"📥 SkachatQr", "audio":"🎧 Audio", "note":"🎥 Video", "recognize":"🎵 Shazam", "telegram_file":"📥 Telegram"}.get(self.service, "SkachatQr")
+        label = self.bot.t(self.user, stage)
+        if percent is None:
+            return service + "\n" + label
+        percent = min(100, max(0, int(percent)))
+        return f"{service}\n{label}\n{progress_bar(percent)} {percent}%"
+
+    async def open(self, queued=False):
+        stage = "queued" if queued else "working"
+        markup = {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel"}]]}
+        result = await self.bot.tell(self.user, self.render(stage, None), markup=markup)
+        if isinstance(result, dict):
+            self.message_id = result.get("message_id")
+
+    async def update(self, stage, percent=None, force=False):
+        if not self.message_id:
+            return
+        now = time.monotonic()
+        if not force and stage == self.stage and (now-self.last < 3 or percent == self.percent):
+            return
+        self.stage, self.percent, self.last = stage, percent, now
+        try:
+            await self.bot.api("editMessageText", {"chat_id":self.user,"message_id":self.message_id,
+                "text":self.render(stage,percent),"reply_markup":{"inline_keyboard":[[{"text":self.bot.t(self.user,"cancel_button"),"callback_data":"cancel"}]]}}, timeout=8)
+        except Exception:
+            pass
+
+    async def close(self):
+        if self.message_id:
+            try:
+                await self.bot.api("deleteMessage", {"chat_id":self.user,"message_id":self.message_id}, timeout=8)
+            except Exception:
+                pass

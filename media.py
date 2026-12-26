@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import json
 import ipaddress
 import importlib.metadata
 import logging
@@ -12,19 +14,108 @@ import signal
 import socket
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
+
+import aiohttp
 
 MIB = 1024 * 1024
 DEFAULT_DOMAINS = (
     "youtube.com", "youtu.be", "instagram.com", "tiktok.com",
     "facebook.com", "fb.watch", "vimeo.com", "dailymotion.com", "dai.ly",
     "reddit.com", "redd.it", "x.com", "twitter.com", "soundcloud.com",
+    "streamable.com", "twitch.tv", "clips.twitch.tv", "rumble.com", "bilibili.com",
+    "b23.tv", "vk.com", "vkvideo.ru", "ok.ru", "archive.org", "bandcamp.com",
 )
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 AUDIO_EXT = {".mp3", ".m4a", ".ogg", ".opus", ".aac", ".wav", ".flac"}
 
 
 LOG = logging.getLogger("skachatqr.media")
+PROGRESS = contextvars.ContextVar("media_progress", default=None)
+
+
+async def report_progress(stage: str, percent: int | None = None) -> None:
+    callback = PROGRESS.get()
+    if callback:
+        await callback(stage, percent)
+
+
+def progress_percent(line: str) -> int | None:
+    match = re.search(r"SKACHAT_PROGRESS\s*([\d.]+)%", line)
+    return max(0, min(100, int(float(match.group(1))))) if match else None
+
+
+async def probe_media(path: Path, timeout: int = 20) -> dict:
+    binary = shutil.which("ffprobe")
+    if not binary:
+        custom = os.getenv("FFPROBE_PATH", "")
+        binary = custom if custom and Path(custom).is_file() else None
+    if not binary:
+        raise MediaError("FFprobe topilmadi.", "runtime")
+    proc = await asyncio.create_subprocess_exec(binary, "-v", "error", "-show_entries",
+        "stream=codec_type,codec_name,pix_fmt,width,height,codec_tag_string,r_frame_rate:stream_disposition=attached_pic:format=duration,format_name",
+        "-of", "json", str(path), stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, start_new_session=(os.name == "posix"))
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        if proc.returncode or len(output) > 131072:
+            raise ValueError("probe failure")
+        result = json.loads(output)
+        streams = result.get("streams", [])
+        if not any(s.get("codec_type") in {"video", "audio"} for s in streams):
+            raise ValueError("no media")
+        return result
+    except (ValueError, asyncio.TimeoutError) as exc:
+        raise MediaError("Yaroqli audio yoki video topilmadi.", "invalid_media") from exc
+    finally:
+        if proc.returncode is None:
+            await stop_process(proc)
+
+
+def duration_of(info: dict) -> float:
+    try:
+        return max(0., float(info.get("format", {}).get("duration") or 0))
+    except (TypeError, ValueError):
+        return 0.
+
+
+async def ensure_iphone_video(source: Path, work: Path, max_bytes: int, timeout: int) -> Path:
+    info = await probe_media(source)
+    video = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
+    if not video:
+        return source
+    audio = next((s for s in info["streams"] if s.get("codec_type") == "audio"), None)
+    compatible_video = (video.get("codec_name") == "h264" and video.get("pix_fmt") == "yuv420p")
+    compatible_audio = not audio or audio.get("codec_name") == "aac"
+    target = work / "iphone.mp4"
+    await report_progress("convert", 0)
+    for crf in ([18] if compatible_video else [18, 23, 28]):
+        cmd = [ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+               "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
+               "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?"]
+        if compatible_video:
+            cmd += ["-c:v", "copy"]
+        else:
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+                    "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+        cmd += ["-tag:v", "avc1", "-c:a", "copy" if compatible_audio else "aac",
+                "-movflags", "+faststart", "-threads", "1", "-progress", "pipe:1", "-nostats", str(target)]
+        try:
+            await run_bounded(cmd, work, max_bytes * 3 + 16 * MIB, timeout,
+                              duration=duration_of(info))
+            checked_file(target, max_bytes)
+            out = await probe_media(target)
+            v = next(s for s in out["streams"] if s.get("codec_type") == "video")
+            a = [s for s in out["streams"] if s.get("codec_type") == "audio"]
+            if v.get("codec_name") != "h264" or v.get("pix_fmt") != "yuv420p" or (audio and not a) or any(s.get("codec_name") != "aac" for s in a):
+                raise MediaError("iPhone formatini tekshirishdan o‘tmadi.", "conversion")
+            await report_progress("convert", 100)
+            return target
+        except MediaError as exc:
+            target.unlink(missing_ok=True)
+            if exc.code != "size" or compatible_video or crf == 28:
+                raise
+    raise MediaError("Video hajmi limitdan oshdi.", "size")
 
 
 class MediaError(Exception):
@@ -166,15 +257,30 @@ async def stop_process(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-async def run_bounded(args: list[str], work: Path, limit: int, timeout: int) -> None:
+async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, duration: float = 0) -> None:
     """Kill the complete child process group on timeout, cancellation, or disk overflow."""
     error_log = work / "worker.stderr"
     with error_log.open("wb") as log:
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=str(work), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL, stderr=log,
+            stdout=asyncio.subprocess.PIPE, stderr=log,
             start_new_session=(os.name == "posix"),
         )
+        async def read_progress():
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                value = line.decode("utf-8", errors="ignore").strip()
+                percent = progress_percent(value)
+                if percent is not None:
+                    await report_progress("download", percent)
+                elif duration > 0 and value.startswith("out_time_us="):
+                    try:
+                        await report_progress("convert", min(99, int(int(value.split("=", 1)[1]) / (duration * 1000000) * 100)))
+                    except ValueError:
+                        pass
+        reader = asyncio.create_task(read_progress())
         waiter = asyncio.create_task(proc.wait())
         began = asyncio.get_running_loop().time()
         try:
@@ -199,6 +305,8 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int) -> 
             if not waiter.done():
                 await stop_process(proc)
                 await waiter
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
     error_log.unlink(missing_ok=True)
 
 
@@ -216,10 +324,10 @@ def direct_format(height: int, max_bytes: int | None = None) -> str:
     cap = f"[filesize<=?{max_bytes}][filesize_approx<=?{max_bytes}]" if max_bytes else ""
     restriction = f"[height<={height}]{cap}"
     return (
-        f"best{restriction}[ext=mp4][vcodec^=avc1][acodec!=none]/"
         f"bestvideo{restriction}[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]{cap}/"
+        f"best{restriction}[ext=mp4][vcodec^=avc1][acodec!=none]/"
         f"best{restriction}/bestvideo{restriction}+bestaudio{cap}/"
-        f"best[height<=?{height}]{cap}[vcodec!=?none][acodec!=?none]"
+        f"best[height<=?{height}]{cap}[vcodec!=?none][acodec!=?none]/bestvideo{restriction}[acodec=none]"
     )
 
 
@@ -234,10 +342,103 @@ def ffmpeg_merge_args(work: Path) -> list[str]:
     return ["--ffmpeg-location", str(binary), "--postprocessor-args", "Merger+ffmpeg_o:-threads 1"]
 
 
+def direct_target(url: str) -> str:
+    try:
+        p = urlsplit(url)
+        host = p.hostname or ""
+        if p.scheme not in {"http", "https"} or not host or p.username or p.password or p.port not in (None, 80, 443):
+            raise ValueError
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            address = None
+        if address is not None and not address.is_global:
+            raise ValueError
+        if host.lower().rstrip(".") in {"localhost", "localhost.localdomain"} or host.lower().endswith(".local"):
+            raise ValueError
+        return host
+    except ValueError as exc:
+        raise MediaError("Ochiq HTTP/HTTPS media havolasi kerak.", "invalid_url") from exc
+
+
+class PublicResolver(aiohttp.abc.AbstractResolver):
+    """Resolve at connection time and refuse any local, private, or special IP."""
+    async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
+        rows = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(
+            host, port, family=family, type=socket.SOCK_STREAM), 8)
+        resolved = []
+        for af, _type, proto, _name, sockaddr in rows:
+            ip = sockaddr[0].split("%")[0]
+            if not ipaddress.ip_address(ip).is_global:
+                raise OSError("Private network address denied")
+            resolved.append({"hostname":host,"host":ip,"port":sockaddr[1],
+                             "family":af,"proto":proto,"flags":socket.AI_NUMERICHOST})
+        return resolved
+
+    async def close(self):
+        pass
+
+
+async def download_direct(url: str, work: Path, *, max_bytes: int, seconds: int, timeout: int) -> Path:
+    """Super Download: public direct video/audio files, with checked redirects and streaming."""
+    connector = aiohttp.TCPConnector(resolver=PublicResolver(), limit=1, use_dns_cache=False)
+    try:
+        async with aiohttp.ClientSession(connector=connector, trust_env=False,
+                timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=12, sock_read=30),
+                auto_decompress=False) as session:
+            for _ in range(5):
+                direct_target(url)
+                async with session.get(url, allow_redirects=False, headers={"Accept-Encoding":"identity"}) as response:
+                    if response.status in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("Location")
+                        if not location:
+                            break
+                        url = urljoin(url, location)
+                        continue
+                    if response.status != 200:
+                        raise MediaError("Media server ruxsat bermadi.", "platform_block")
+                    mime = response.headers.get("Content-Type", "").split(";")[0].lower()
+                    suffix = Path(urlsplit(url).path).suffix.lower()
+                    if not (mime.startswith(("video/", "audio/")) or (mime == "application/octet-stream" and suffix in VIDEO_EXT | AUDIO_EXT)):
+                        raise MediaError("Bu sahifa to‘g‘ridan-to‘g‘ri media fayli emas.", "unsupported")
+                    if suffix not in VIDEO_EXT | AUDIO_EXT:
+                        suffix = ".mp4" if mime.startswith("video/") else ".mp3" if mime == "audio/mpeg" else ".bin"
+                    expected = response.content_length or 0
+                    if expected > max_bytes:
+                        raise MediaError("Fayl juda katta.", "size")
+                    target = work / ("direct" + suffix)
+                    total = 0
+                    await report_progress("download", 0)
+                    with target.open("wb") as out:
+                        async for chunk in response.content.iter_chunked(65536):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise MediaError("Fayl juda katta.", "size")
+                            out.write(chunk)
+                            if expected:
+                                await report_progress("download", min(99, int(total/expected*100)))
+                    if expected and expected != total:
+                        raise MediaError("Fayl to‘liq kelmadi.", "invalid_media")
+                    checked_file(target, max_bytes)
+                    info = await probe_media(target)
+                    if duration_of(info) > seconds:
+                        raise MediaError("Media davomiyligi limitdan katta.", "size")
+                    await report_progress("download", 100)
+                    return target
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        raise MediaError("Media serveriga xavfsiz ulanib bo‘lmadi.", "network") from exc
+    raise MediaError("Media yo‘naltirish limiti oshdi.", "invalid_url")
+
+
 async def download_web(url: str, work: Path, *, max_bytes: int, height: int, seconds: int,
                        timeout: int, allowed: tuple[str, ...], audio: bool = False) -> Path:
+    host = direct_target(url).lower().rstrip(".")
+    if not any(host == d or host.endswith("." + d) for d in allowed):
+        return await download_direct(url, work, max_bytes=max_bytes, seconds=seconds, timeout=timeout)
     await validate_web_url(url, allowed)
-    heights = [height] if audio else list(dict.fromkeys([height, min(height, 360), min(height, 240), min(height, 144)]))
+    audio_only = any(host == domain or host.endswith("." + domain) for domain in ("soundcloud.com", "bandcamp.com"))
+    audio = audio or audio_only or Path(urlsplit(url).path).suffix.lower() in AUDIO_EXT
+    heights = [height] if audio else list(dict.fromkeys([height, min(height, 720), min(height, 480), min(height, 360), min(height, 240), min(height, 144)]))
     deadline = asyncio.get_running_loop().time() + timeout
     node = node_runtime()
     last_error = None
@@ -250,7 +451,7 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         selector = ("bestaudio[ext=m4a]/bestaudio/best" if audio else direct_format(quality, max_bytes))
         cmd = [
             sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
-            "--no-cache-dir", "--no-progress", "--quiet",
+            "--no-cache-dir", "--progress", "--newline", "--progress-template", "download:SKACHAT_PROGRESS %(progress._percent_str)s", "--quiet",
             "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
             "--extractor-retries", "1", "--concurrent-fragments", "1",
             "--max-filesize", str(max_bytes),
@@ -260,6 +461,10 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         ]
         if node:
             cmd += ["--js-runtimes", f"node:{node}"]
+        host = (urlsplit(url).hostname or "").lower()
+        if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
+            cmd += ["--force-ipv4"]
+        await report_progress("download", 0)
         cmd += ["--", url]
         try:
             await run_bounded(cmd, attempt, max_bytes * 3 + 8 * MIB, max(1, int(remaining)))
@@ -269,7 +474,9 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             ]
             if len(candidates) != 1:
                 raise MediaError("Media topilmadi: fayl hajmi, davomiyligi yoki sifat limiti oshgan bo‘lishi mumkin.", "size")
-            return checked_file(candidates[0], max_bytes)
+            result = checked_file(candidates[0], max_bytes)
+            await report_progress("download", 100)
+            return result
         except MediaError as exc:
             last_error = exc
             shutil.rmtree(attempt, ignore_errors=True)
@@ -283,24 +490,39 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
     raise MediaError("Media topilmadi.", "missing")
 
 
-async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, timeout: int) -> Path:
+async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, timeout: int, *, sample_start: float = 0, sample_index: int = 0) -> Path:
     # Both decoder and encoder plus filter chains are single-threaded.
+    info = await probe_media(source)
+    streams = info["streams"]
+    if kind in {"audio", "recognize"} and not any(s.get("codec_type") == "audio" for s in streams):
+        raise MediaError("Audio yo‘li mavjud emas.", "no_audio")
+    if kind == "note" and not any(s.get("codec_type") == "video" for s in streams):
+        raise MediaError("Video yo‘li mavjud emas.", "no_video")
+    await report_progress("convert", 0)
     command = [ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                "-i", str(source)]
+    if kind == "recognize" and sample_start > 0:
+        command[-2:-2] = ["-ss", str(sample_start)]
     if kind == "audio":
         target = work / "audio.mp3"
-        args = ["-vn", "-c:a", "libmp3lame", "-b:a", "128k"]
+        args = ["-vn", "-c:a", "libmp3lame", "-q:a", "2"]
     elif kind == "note":
         target = work / "note.mp4"
-        args = ["-t", "60", "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=384:384,setsar=1",
+        args = ["-t", "60", "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480,setsar=1,fps=30",
                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "ultrafast",
                 "-crf", "25", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"]
     elif kind == "recognize":
-        target = work / "sample.wav"
-        args = ["-t", "15", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+        target = work / f"sample-{sample_index}.wav"
+        args = ["-t", "12", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
     else:
         raise ValueError("unknown conversion")
-    await run_bounded(command + args + ["-threads", "1", str(target)], work, max_bytes * 2 + 8 * MIB, timeout)
-    return checked_file(target, max_bytes)
+    duration = duration_of(info)
+    if kind == "note": duration = min(60, duration)
+    if kind == "recognize": duration = min(12, max(0, duration - sample_start))
+    await run_bounded(command + args + ["-threads", "1", "-progress", "pipe:1", "-nostats", str(target)], work, max_bytes * 3 + 8 * MIB, timeout, duration=duration)
+    result = checked_file(target, max_bytes)
+    await probe_media(result)
+    await report_progress("convert", 100)
+    return result
 
