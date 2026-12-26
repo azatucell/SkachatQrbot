@@ -317,6 +317,72 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle({"callback_query":{"id":"x","from":{"id":3,"first_name":"Test"},"data":"lang:ru"}})
             self.assertEqual(Bot(None).language(3),"ru")
 
+    async def test_channel_command_requires_admin_confirmation_and_persists(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.bot_id=33;bot.languages["9"]="uz"
+            channel=-10012345
+            async def mock_api(method,payload=None,**kwargs):
+                payload=payload or {}
+                if method=="getMe":return {"id":33}
+                if method=="getChat":return {"type":"channel"}
+                if method=="getChatMember":
+                    return {"status":"creator"} if payload["user_id"]==9 else {"status":"administrator","can_post_messages":True}
+                if method=="sendMessage":return {"message_id":50}
+                return True
+            bot.api=AsyncMock(side_effect=mock_api)
+            post={"chat":{"id":channel,"type":"channel","title":"Private archive"},"message_id":1,"text":"/kanal"}
+            await bot.handle({"channel_post":post})
+            self.assertFalse(bot.archive_ready)
+            token=next(iter(bot.archive_pending))
+            messages=[call.args[1] for call in bot.api.await_args_list if call.args[0]=="sendMessage"]
+            self.assertTrue(any(x["chat_id"]==9 and x.get("reply_markup",{}).get("inline_keyboard") for x in messages))
+            await bot.handle_callback({"id":"x","from":{"id":8},"data":"archive_confirm:"+token,"message":{"chat":{"id":8,"type":"private"}}})
+            self.assertFalse(bot.archive_ready)
+            await bot.handle_callback({"id":"x","from":{"id":9},"data":"archive_confirm:"+token,"message":{"chat":{"id":9,"type":"private"}}})
+            self.assertTrue(bot.archive_ready)
+            self.assertEqual(bot.archive,str(channel))
+            self.assertEqual(Bot(None).archive,str(channel))
+            self.assertFalse(bot.archive_pending)
+            self.assertTrue(any(call.args[0]=="editMessageText" and call.args[1]["chat_id"]==str(channel) for call in bot.api.await_args_list))
+
+    async def test_channel_command_unrelated_and_protected_do_not_bind(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.bot_id=33
+            post={"chat":{"id":-10012345,"type":"channel","title":"Test"},"text":"/kanal"}
+            bot.api=AsyncMock(return_value={"status":"member"})
+            await bot.handle({"channel_post":post})
+            self.assertFalse(bot.archive_pending);self.assertFalse(bot.archive_ready)
+            bot.api.assert_awaited_once()
+            bot.api=AsyncMock(side_effect=[{"status":"administrator"},{"type":"channel","has_protected_content":True},{"message_id":50}])
+            await bot.handle({"channel_post":post})
+            self.assertFalse(bot.archive_pending);self.assertFalse(bot.archive_ready)
+            self.assertEqual(bot.api.await_args.args[1]["chat_id"],9)
+
+    async def test_channel_confirmation_requires_real_post(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.bot_id=33
+            bot.api=AsyncMock(side_effect=[{"id":33},{"type":"channel"},{"status":"administrator","can_post_messages":True},{"status":"creator"},TelegramError(403,"Forbidden"),{"message_id":5}])
+            result=await bot.select_archive(9,{"request_id":ARCHIVE_REQUEST_ID,"chat_id":-10012345},verify_post=True)
+            self.assertFalse(result);self.assertFalse(bot.archive_ready)
+            self.assertFalse(bot.archive_path.exists())
+
+    async def test_only_start_command_is_registered(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value=True)
+            await bot.clear_bot_commands()
+            registrations=[call.args[1] for call in bot.api.await_args_list if call.args[0]=="setMyCommands"]
+            self.assertTrue(registrations)
+            for payload in registrations:
+                self.assertEqual([c["command"] for c in payload["commands"]],["start"])
+
     async def test_first_language_locked_and_save_empty_extra(self):
         from office import LANG_CHOICES
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -341,9 +407,14 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await press("Save")
             self.assertEqual(bot.office_screens[9],"save")
             keys=[b["text"] for row in bot.office_keyboard(9,"save")["keyboard"] for b in row]
-            self.assertIn("Instagram",keys);self.assertIn("🎵 Qo‘shiqni tanish",keys)
-            self.assertIn("🎥 Dumaloq video",keys);self.assertIn("🎧 Audio ajratish",keys)
-            self.assertIn("Shazam",bot.office_label(9,"save_intro"))
+            self.assertEqual(keys,[bot.t(9,"menu")])
+            intro=bot.office_label(9,"save_intro")
+            for service in ("Instagram","TikTok","YouTube","Telegram","Super Download","Audio","Dumaloq video","Shazam"):
+                self.assertIn(service,intro)
+            bot.last[9]=Source(time.time(),file_id="sample",kind="video")
+            result_keys=[b["text"] for row in bot.office_keyboard(9,"result")["keyboard"] for b in row]
+            for service in ("🎵 Qo‘shiqni tanish","🎥 Dumaloq video","🎧 Audio ajratish"):
+                self.assertIn(service,result_keys)
             await press("Qo‘shimcha xizmatlar")
             self.assertEqual(bot.office_screens[9],"extra")
             self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.t(9,"menu")}]])

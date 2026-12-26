@@ -54,14 +54,23 @@ def channel_from_message(message):
 LEGACY_MAIN = {v[k]: k for v in LABELS.values() for k in ("save","extra","help","admin")}
 for lang, labels in {
  "kaa": {"save":"Save","extra":"Qosımsha xızmetler","help":"Járdem","admin":"Admin panel",
-         "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — basqa saytlardan júklew.\n\nAudio ajıratıw, domalaq video hám Shazam — qosıqtı tanıw.\nSilteme yamasa media jiberiń.",
+         "save_intro":"Save — media xızmetleri\n\nInstagram — Reels hám videolardı júklew.\nTikTok — videolardı júklew.\nYouTube — videolardı júklew.\nTelegram — ruqsatlı post hám fayllardı júklew.\nSuper Download — basqa saytlardan media júklew.\nAudio — videodan dawıstı ajıratıw.\nDomalaq video — Telegram video xabarı.\nShazam — videodaǵı qosıqtı tanıw.\n\nSilteme yamasa media jiberiń.",
          "song_title":"🎵 Tabılǵan qosıqlar","song_related":"Basqa variant","song_select":"Qosıqtı tańlań.","song_listen":"Rásmiy muzikada ashıw","song_no_link":"Rásmiy silteme tabılmadı.","song_expired":"Bul tańlaw eskirgen. Qosıqtı qayta tanıń."},
  "uz": {"save":"Save","extra":"Qo‘shimcha xizmatlar","help":"Yordam","admin":"Admin panel",
-        "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — boshqa saytlardan yuklash.\n\nAudio ajratish, dumaloq video va Shazam — qo‘shiqni tanish.\nHavola yoki media yuboring.",
+        "save_intro":"Save — media xizmatlari\n\nInstagram — Reels va videolarni yuklash.\nTikTok — videolarni yuklash.\nYouTube — videolarni yuklash.\nTelegram — ruxsatli post va fayllarni yuklash.\nSuper Download — boshqa saytlardan media yuklash.\nAudio — videodan audioni ajratish.\nDumaloq video — Telegram video xabari.\nShazam — videodagi qo‘shiqni aniqlash.\n\nHavola yoki media yuboring.",
         "song_title":"🎵 Topilgan qo‘shiqlar","song_related":"Boshqa variant","song_select":"Qo‘shiqni tanlang.","song_listen":"Rasmiy musiqa sahifasi","song_no_link":"Rasmiy havola topilmadi.","song_expired":"Bu tanlov eskirgan. Qo‘shiqni qayta aniqlang."},
  "ru": {"save":"Save","extra":"Доп. услуги","help":"Помощь","admin":"Админ-панель",
-        "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — загрузка с других сайтов.\n\nИзвлечение аудио, круглое видео и Shazam — поиск музыки.\nОтправьте ссылку или медиа.",
+        "save_intro":"Save — медиауслуги\n\nInstagram — загрузка Reels и видео.\nTikTok — загрузка видео.\nYouTube — загрузка видео.\nTelegram — загрузка доступных постов и файлов.\nSuper Download — медиа с других сайтов.\nАудио — извлечение звука из видео.\nКруглое видео — видеосообщение Telegram.\nShazam — распознавание песни из видео.\n\nОтправьте ссылку или медиа.",
         "song_title":"🎵 Найденные песни","song_related":"Другой вариант","song_select":"Выберите песню.","song_listen":"Официальная страница музыки","song_no_link":"Официальная ссылка не найдена.","song_expired":"Этот выбор устарел. Распознайте песню снова."}
+}.items(): LABELS[lang].update(labels)
+
+for lang, labels in {
+ "kaa": {"archive_command":"Arxiv kanalında /kanal dep jazıń. Bot sizge jeke chatta tastıyıqlaw túymesin jiberedi.",
+         "archive_confirm":"Usı kanaldı arxiv etip tastıyıqlaysız ba?","archive_approve":"Tastıyıqlaw","archive_test":"Arxiv kanalı menen baylanıs tekserildi.","archive_connected":"✅ Arxiv kanalı botqa ulandı.","archive_confirm_sent":"Botqa jeke chattaǵı tastıyıqlaw xabarın tekseriń.","archive_confirm_expired":"Tańlaw eskirgen. Kanalda /kanal dep qayta jazıń.","archive_busy":"Júklew tamamlanǵannan keyin qayta tastıyıqlań."},
+ "uz": {"archive_command":"Arxiv kanaliga /kanal deb yozing. Bot shaxsiy chatda tasdiqlash tugmasini yuboradi.",
+        "archive_confirm":"Ushbu kanalni arxiv sifatida tasdiqlaysizmi?","archive_approve":"Tasdiqlash","archive_test":"Arxiv kanali bilan aloqa tekshirildi.","archive_connected":"✅ Arxiv kanali botga ulandi.","archive_confirm_sent":"Botning shaxsiy chatidagi tasdiqlash xabarini tekshiring.","archive_confirm_expired":"Tanlov eskirgan. Kanalda /kanal deb qayta yozing.","archive_busy":"Yuklash tugagach, qayta tasdiqlang."},
+ "ru": {"archive_command":"Напишите /kanal в архивном канале. Бот пришлёт кнопку подтверждения в личный чат.",
+        "archive_confirm":"Подтвердить этот канал как архив?","archive_approve":"Подтвердить","archive_test":"Связь с архивным каналом проверена.","archive_connected":"✅ Архивный канал подключён.","archive_confirm_sent":"Проверьте сообщение с подтверждением в личном чате бота.","archive_confirm_expired":"Запрос устарел. Напишите /kanal в канале снова.","archive_busy":"Дождитесь завершения загрузки и подтвердите снова."}
 }.items(): LABELS[lang].update(labels)
 
 LANG_CHOICES = {"O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
@@ -191,7 +200,7 @@ class OfficeMixin:
             rows=[[l("save"),l("extra"),l("help")]]
             if self.is_admin(user):rows.append([l("admin")])
         elif screen=="save":
-            rows=[["Instagram","TikTok"],["YouTube","Telegram"],[l("super")],[c],[b,a]]
+            rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="extra":
             rows=[[name] for name in self.office_settings["services"]]
         elif screen=="result":
@@ -234,7 +243,7 @@ class OfficeMixin:
                   "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
                   "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
-                  "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else self.archive_hint(user)),
+                  "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else self.archive_hint(user))+"\n\n"+l("archive_command"),
                   "archive_manual":l("manual_prompt"),"subscription_manual":l("manual_prompt"),
                   "subscription":f'{l("sub")}: '+(l("sub_on") if self.office_settings["subscription"].get("enabled") else l("sub_off"))
                   }.get(screen,l("pick"))

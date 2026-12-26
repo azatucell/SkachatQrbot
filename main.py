@@ -210,6 +210,8 @@ class Bot(OfficeMixin):
         self.active_downloads: dict[int, asyncio.Task] = {}
         self.progress_tokens = {}
         self.song_choices = {}
+        self.archive_pending = {}
+        self.bot_username = "SkachatQr_bot"
         self.archive_issue = "ARCHIVE_NOT_SELECTED"
         self.slot = asyncio.Semaphore(1)
         self.archive_ready = False
@@ -361,28 +363,110 @@ class Bot(OfficeMixin):
         except Exception:
             return fail("ARCHIVE_NETWORK")
 
-    async def select_archive(self, user: int, shared: dict) -> None:
-        if not self.admin or user!=self.admin or shared.get("request_id")!=ARCHIVE_REQUEST_ID:return
+    async def select_archive(self, user: int, shared: dict, *, verify_post=False) -> bool:
+        if not self.admin or user!=self.admin or shared.get("request_id")!=ARCHIVE_REQUEST_ID:return False
         ui=UI[self.language(user)]
         candidate=str(shared.get("chat_id",""))
         if candidate==str(self.office_settings["subscription"].get("channel_id","")):
-            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_SUBSCRIPTION"));return
+            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_SUBSCRIPTION"));return False
         if self.archive_env and self.archive_env!=candidate:
-            await self.show_screen(user,"archive",ui["env_fixed"]);return
+            await self.show_screen(user,"archive",ui["env_fixed"]);return False
         if not candidate.startswith("-100") or not candidate[1:].isdigit():
-            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_ID"));return
+            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_ID"));return False
         identity=await self.api("getMe")
         if not await self.check_archive(int(identity["id"]),candidate,verify_admin=True):
             reason=self.archive_issue
             await self.record_error(user,"archive_setup",MediaError("Archive setup failed","archive_config",reason=reason))
-            await self.show_screen(user,"archive",self.archive_hint(user,reason));return
+            await self.show_screen(user,"archive",self.archive_hint(user,reason));return False
+        test_message=None
+        if verify_post:
+            try:
+                test_message=await self.api("sendMessage",{"chat_id":candidate,"text":self.office_label(user,"archive_test")},timeout=12)
+                if not isinstance(test_message,dict) or not test_message.get("message_id"):
+                    raise TelegramError(400,"Archive post was not returned.")
+            except Exception as exc:
+                await self.record_error(user,"archive_setup",exc)
+                await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_BOT_POST"))
+                return False
         atomic_json(self.archive_path,{"channel_id":candidate})
         self.archive=candidate
         self.archive_ready=True
+        self.archive_issue=""
+        if test_message:
+            try:
+                await self.api("editMessageText",{"chat_id":candidate,"message_id":test_message["message_id"],
+                    "text":self.office_label(user,"archive_connected")},timeout=12)
+            except Exception:
+                LOG.warning("Archive connected but confirmation edit unavailable")
         await self.show_screen(user,"archive",ui["pick_ok"])
         # Only previously unsent groups, bounded to avoid flooding a new archive.
         pending=[item for item in sorted(self.errors.values(),key=lambda e:e.get("time",0),reverse=True) if item.get("archived_count",0)<item.get("count",1)][:10]
         if pending:asyncio.create_task(self.flush_archive_errors(candidate,pending))
+        return True
+
+    async def handle_channel_post(self,post: dict) -> None:
+        """Channel posts are anonymous; only the configured admin may authorize a binding."""
+        chat=post.get("chat") or {}
+        candidate=str(chat.get("id",""))
+        command=str(post.get("text") or "").strip().lower()
+        if (not self.admin or chat.get("type")!="channel" or
+                command not in {"/kanal","/kanal@"+self.bot_username.lower()} or
+                not candidate.startswith("-100") or not candidate[1:].isdigit() or
+                post.get("forward_origin") or post.get("forward_date")):
+            return
+        # Do not send the administrator a request from an unrelated channel.
+        try:
+            owner=await self.api("getChatMember",{"chat_id":candidate,"user_id":self.admin},timeout=12)
+            if owner.get("status") not in {"creator","administrator"}:return
+        except Exception:
+            LOG.warning("Archive channel command: administrator membership not verified")
+            return
+        if self.archive_env and self.archive_env!=candidate:
+            await self.tell(self.admin,UI[self.language(self.admin)]["env_fixed"])
+            return
+        old_issue=self.archive_issue
+        identity_id=self.bot_id or int((await self.api("getMe"))["id"])
+        valid=await self.check_archive(identity_id,candidate)
+        issue=self.archive_issue
+        if self.archive_ready:self.archive_issue=old_issue
+        if not valid:
+            await self.tell(self.admin,self.archive_hint(self.admin,issue))
+            return
+        now=time.monotonic()
+        self.archive_pending={token:entry for token,entry in self.archive_pending.items() if entry[1]>now}
+        if any(entry[0]==candidate and entry[1]-now>570 for entry in self.archive_pending.values()):return
+        if len(self.archive_pending)>=5:self.archive_pending.pop(next(iter(self.archive_pending)))
+        token=uuid.uuid4().hex[:16]
+        title=str(chat.get("title") or "Telegram")[:160]
+        l=lambda key:self.office_label(self.admin,key)
+        msg=await self.tell(self.admin,l("archive_confirm")+"\n\n"+title+"\n"+candidate,
+            markup={"inline_keyboard":[[{"text":l("archive_approve"),"callback_data":"archive_confirm:"+token}]]})
+        if not msg or not msg.get("message_id"):
+            # Bot cannot start a private conversation: the admin must open it first.
+            LOG.warning("Archive channel command: admin DM not available")
+            return
+        self.archive_pending[token]=(candidate,now+600)
+        try:
+            await self.api("sendMessage",{"chat_id":candidate,"text":l("archive_confirm_sent")},timeout=12)
+        except Exception:
+            LOG.warning("Archive channel command: acknowledgement unavailable")
+
+    async def confirm_archive_channel(self,user:int,token:str) -> None:
+        if not self.admin or user!=self.admin:return
+        entry=self.archive_pending.get(token)
+        if not entry or entry[1]<=time.monotonic():
+            self.archive_pending.pop(token,None)
+            await self.tell(user,self.office_label(user,"archive_confirm_expired"))
+            return
+        if any(not task.done() for task in self.active_downloads.values()):
+            await self.tell(user,self.office_label(user,"archive_busy"))
+            return
+        # Revalidate membership and actual posting rights before persisting.
+        self.archive_pending.pop(token,None)
+        # A selection cannot silently change an existing channel while another is pending.
+        if await self.select_archive(user,{"request_id":ARCHIVE_REQUEST_ID,"chat_id":entry[0]},verify_post=True):
+            self.archive_pending.clear()
+            LOG.info("Archive channel confirmed via channel command")
 
     async def flush_archive_errors(self,channel,items):
         try:
@@ -914,6 +998,10 @@ class Bot(OfficeMixin):
             self.languages[str(user)] = data[5:]
             atomic_json(self.languages_path, self.languages)
             await self.welcome(user, callback["from"].get("first_name", ""))
+        elif data.startswith("archive_confirm:"):
+            chat=(callback.get("message") or {}).get("chat") or {}
+            if chat.get("type")=="private" and chat.get("id")==user:
+                await self.confirm_archive_channel(user,data.split(":",1)[1])
         elif data.startswith("song:"):
             chat=(callback.get("message") or {}).get("chat") or {}
             if chat and (chat.get("type") != "private" or chat.get("id") != user):
@@ -933,6 +1021,9 @@ class Bot(OfficeMixin):
                 await self.tell(user, summary, markup={"inline_keyboard": [[{"text": "Copy error", "copy_text": {"text": summary[:256]}}]]})
 
     async def handle(self, update: dict) -> None:
+        if update.get("channel_post"):
+            await self.handle_channel_post(update["channel_post"])
+            return
         if update.get("callback_query"):
             await self.handle_callback(update["callback_query"])
             return
@@ -1015,7 +1106,14 @@ class Bot(OfficeMixin):
         # Keep startup inexpensive on larger deployments.
         for i in range(0,len(scopes),8):
             await asyncio.gather(*(clear(scope) for scope in scopes[i:i+8]))
-        LOG.info("Telegram command lists cleared")
+        # Restore exactly /start globally and localized descriptions; no admin
+        # or channel-only commands are advertised in private chats.
+        for language,description in ((None,"Botni boshlash"),("uz","Botni boshlash"),("ru","Запустить бота"),("kk","Bottı baslaw"),("en","Start the bot")):
+            payload={"scope":{"type":"default"},"commands":[{"command":"start","description":description}]}
+            if language:payload["language_code"]=language
+            try:await self.api("setMyCommands",payload,timeout=8)
+            except Exception:LOG.warning("Telegram /start command registration unavailable")
+        LOG.info("Telegram command lists updated: /start")
 
     async def poll(self) -> None:
         identity = await self.api("getMe")
@@ -1025,6 +1123,7 @@ class Bot(OfficeMixin):
                  self.max_bytes // MIB, self.height, bool(node_runtime()),
                  importlib.util.find_spec("shazamio") is not None, bool(self.api_id and self.api_hash and self.session_string))
         self.bot_id = int(identity["id"])
+        self.bot_username = identity.get("username") or self.bot_username
         self.archive_ready = await self.check_archive(self.bot_id)
         LOG.info("Archive configured=%s, private channel posting ready=%s", bool(self.archive), self.archive_ready)
         await self.api("deleteWebhook", {"drop_pending_updates": False})
@@ -1034,7 +1133,7 @@ class Bot(OfficeMixin):
             while True:
                 try:
                     updates = await self.api("getUpdates", {"offset": offset, "timeout": 25,
-                                                            "allowed_updates": ["message", "callback_query"]})
+                                                            "allowed_updates": ["message", "callback_query", "channel_post"]})
                     for update in updates:
                         offset = int(update["update_id"]) + 1
                         try:
