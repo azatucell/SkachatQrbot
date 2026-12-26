@@ -165,6 +165,9 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     """Keep stable reason identifiers, not arbitrary stdout/stderr with secrets."""
     error = _classify_worker_error(stderr, downloader)
     lower = stderr.lower()
+    if downloader and error.code == "empty_response" and "no csrf token set by instagram api" in lower:
+        error.reason = "INSTAGRAM_NO_PUBLIC_METADATA"
+        return error
     rules = [
         ("INSTAGRAM_EMPTY_RESPONSE", ("instagram sent an empty media response",)),
         ("PRIVATE_FOLLOWERS_ONLY", ("only available for registered users who follow this account",)),
@@ -668,7 +671,7 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             shutil.rmtree(attempt, ignore_errors=True)
             # One bounded retry for a network interruption or a non-gated empty
             # public response. Authentication and explicit access blocks are not retried.
-            if exc.code in {"network", "empty_response"} and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
+            if (exc.code == "network" or (exc.code == "empty_response" and exc.reason != "INSTAGRAM_NO_PUBLIC_METADATA")) and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
                 network_retries += 1
                 heights.insert(index + 1, quality)
                 LOG.info("Retrying once after transient %s", exc.code)

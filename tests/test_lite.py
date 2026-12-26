@@ -1,4 +1,5 @@
 import asyncio
+import time
 import functools
 import http.server
 import importlib.util
@@ -106,6 +107,11 @@ class URLTests(unittest.TestCase):
     def test_progress_percent(self):
         self.assertEqual(progress_percent("SKACHAT_PROGRESS  47.5%"),47)
         self.assertIsNone(progress_percent("private message"))
+
+    def test_instagram_no_public_metadata_classification(self):
+        err=classify_worker_error("WARNING: No CSRF token set by Instagram API\nERROR: Instagram sent an empty media response",True)
+        self.assertEqual(err.code,"empty_response")
+        self.assertEqual(err.reason,"INSTAGRAM_NO_PUBLIC_METADATA")
 
     def test_precise_localized_diagnostic(self):
         from bot_extras import format_job_error
@@ -224,7 +230,9 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(bot.archive_ready)
             self.assertEqual(Bot(None).archive,"-10012345")
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
-            self.assertTrue(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
+            self.assertFalse(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
+            self.assertTrue(any("request_chat" in b for row in bot.keyboard(9,admin_menu=True)["keyboard"] for b in row))
+            self.assertEqual(len(bot.keyboard(9)["keyboard"]),1)
 
     async def test_attachment_one_gib_uses_only_native_copy(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -252,6 +260,37 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(path.exists())
             self.assertEqual(list(bot.cache.iterdir()),[])
             self.assertIsNone(Bot(None).last[1].path)
+
+    async def test_instagram_replay_own_delivery_only(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        }, clear=True):
+            bot=Bot(None)
+            url="https://www.instagram.com/reel/sample/?igsh=abc"
+            key=bot.instagram_delivery_key(1,url,False)
+            bot.remember_instagram_delivery(key,Source(time.time(),file_id="video-id",file_type="video"))
+            restored=Bot(None)
+            restored.api=AsyncMock(return_value={"message_id":21,"video":{"file_id":"video-id","file_size":123}})
+            with patch("main.download_web",new=AsyncMock()) as download:
+                await restored.handle_link(1,url,Path(folder))
+                download.assert_not_awaited()
+            restored.api.assert_awaited_once_with("sendVideo",{"chat_id":1,"video":"video-id"})
+            self.assertFalse(await restored.replay_instagram_delivery(2,key))
+            self.assertFalse(await restored.replay_instagram_delivery(1,bot.instagram_delivery_key(1,url,True)))
+            self.assertIsNone(restored.last[1].path)
+            self.assertEqual(list(restored.cache.iterdir()),[])
+
+    async def test_instagram_archive_replay_only_native_copy(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10012345",
+        }, clear=True):
+            bot=Bot(None)
+            bot.archive_ready=True
+            key=bot.instagram_delivery_key(1,"https://www.instagram.com/reel/sample/",False)
+            bot.remember_instagram_delivery(key,Source(time.time(),file_id="id",file_type="video",peer=bot.archive,archive_message=12,message_id=12))
+            bot.api=AsyncMock(return_value={"message_id":20})
+            self.assertTrue(await bot.replay_instagram_delivery(1,key))
+            bot.api.assert_awaited_once_with("copyMessage",{"chat_id":1,"from_chat_id":bot.archive,"message_id":12})
 
     async def test_source_persist_and_users_isolated(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -339,6 +378,15 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[0][-1],"https://www.tiktok.com/@example/video/12345")
             self.assertEqual(calls[0][calls[0].index("--format")+1],calls[1][calls[1].index("--format")+1])
             self.assertEqual(result.read_bytes(),b"test")
+
+    async def test_instagram_missing_public_token_not_retried(self):
+        with tempfile.TemporaryDirectory() as folder:
+            worker=AsyncMock(side_effect=MediaError("No public metadata","empty_response",reason="INSTAGRAM_NO_PUBLIC_METADATA"))
+            with patch("media.validate_web_url",new=AsyncMock()),patch("media.run_bounded",worker),patch("media.ffmpeg_merge_args",return_value=[]):
+                with self.assertRaises(MediaError) as caught:
+                    await download_web("https://www.instagram.com/reel/Ab_C12/",Path(folder),max_bytes=MIB,height=480,seconds=60,timeout=60,allowed=DEFAULT_DOMAINS)
+            self.assertEqual(caught.exception.reason,"INSTAGRAM_NO_PUBLIC_METADATA")
+            worker.assert_awaited_once()
 
     async def test_instagram_uses_single_public_info(self):
         with tempfile.TemporaryDirectory() as folder:

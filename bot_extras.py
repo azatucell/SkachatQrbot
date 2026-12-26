@@ -53,6 +53,7 @@ STAGES = {
  "queued": ("Náwbet", "Navbat", "Очередь"),
 }
 REASONS = {
+ "INSTAGRAM_NO_PUBLIC_METADATA": ("Instagram ashıq sessiyaǵa token hám video maǵlıwmatın bermedi. Ruqsatlı fayldı jiberiń.", "Instagram ochiq sessiya uchun token va video ma’lumotini bermadi. Ruxsatli faylni yuboring.", "Instagram не предоставил токен и данные видео для открытой сессии. Отправьте разрешённый файл."),
  "CHANNEL_ACCESS_REQUIRED": ("Jeke kanalǵa bot hám paydalanıwshı ruqsatı kerek, yamasa jazba tabılmadı.", "Bot va foydalanuvchi kanalga kirish huquqiga ega bo‘lishi kerak yoki post topilmadi.", "Боту и пользователю нужен доступ к каналу, либо пост не найден."),
  "FORWARD_RESTRICTED": ("Jazba kóshiriwden qorǵalǵan.", "Post nusxalashdan himoyalangan.", "Публикация защищена от пересылки."),
  "TELEGRAM_PROCESS_LIMIT": ("Original Telegramda saqlanadı; bul API menen 20 MB dan úlken fayldı qayta islew múmkin emes.", "Original Telegramda saqlanadi; joriy API bilan 20 MB dan katta faylni qayta ishlash mumkin emas.", "Оригинал сохранён в Telegram; текущий API ограничивает обработку файлов свыше 20 МБ."),

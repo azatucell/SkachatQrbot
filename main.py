@@ -12,7 +12,7 @@ import time
 import traceback
 import uuid
 from urllib.parse import urlsplit
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -22,7 +22,7 @@ from dotenv import dotenv_values
 from media import (
     AUDIO_EXT, DEFAULT_DOMAINS, MIB, MediaError, VIDEO_EXT, checked_file, convert_media,
     download_web, env_int, extract_url, parse_telegram, run_bounded, PROGRESS, report_progress,
-    ensure_iphone_video, probe_media, duration_of,
+    ensure_iphone_video, probe_media, duration_of, public_instagram_ref, normalize_platform_url,
 )
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
@@ -38,9 +38,9 @@ def request_host(url: str) -> str:
         return "invalid_url"
 ARCHIVE_REQUEST_ID = 73421
 UI = {
-    "kaa": {"archive":"📦 Arxiv kanalın tańlaw","status":"⚙️ Bot jaǵdayı","errors":"📋 Qátelikler","help":"ℹ️ Járdem","actions":"🎛 Media xızmetleri","pick_ok":"✅ Arxiv kanalı ulandı. Fayllar Telegramda saqlanadı.","pick_bad":"⚠️ Jeke kanal tańlań. Bot hám siz kanal admini bolıwıńız kerek; bot jazba jiberiwge ruqsatlı bolıwı kerek.","env_fixed":"Arxiv server sazlamasına baylanısqan.","archive_missing":"ℹ️ Arxiv kanalı ele ulanbaǵan. Fayl Telegramda qaladı.","help_text":"Silteme yamasa fayl jiberiń. Video/audio tayar bolǵanda qosımsha xızmetler ashıladı. Jeke kanalda siz hám botqa ruqsat kerek."},
-    "uz": {"archive":"📦 Arxiv kanalini tanlash","status":"⚙️ Bot holati","errors":"📋 Xatoliklar","help":"ℹ️ Yordam","actions":"🎛 Media xizmatlari","pick_ok":"✅ Arxiv kanali ulandi. Fayllar Telegramda saqlanadi.","pick_bad":"⚠️ Yopiq kanalni tanlang. Siz va bot kanal administratori bo‘lishingiz, bot post yubora olishi kerak.","env_fixed":"Arxiv server sozlamasida belgilangan.","archive_missing":"ℹ️ Arxiv kanali hali ulanmagan. Fayl Telegramda qoladi.","help_text":"Havola yoki fayl yuboring. Video/audio tayyor bo‘lgach qo‘shimcha xizmatlar ochiladi. Yopiq kanal uchun sizga va botga kirish ruxsati kerak."},
-    "ru": {"archive":"📦 Выбрать канал архива","status":"⚙️ Статус бота","errors":"📋 Ошибки","help":"ℹ️ Помощь","actions":"🎛 Медиафункции","pick_ok":"✅ Канал архива подключён. Файлы хранятся в Telegram.","pick_bad":"⚠️ Выберите закрытый канал. Вы и бот должны быть администраторами; боту нужно право публикации.","env_fixed":"Архив задан в настройках сервера.","archive_missing":"ℹ️ Канал архива ещё не подключён. Файл остаётся в Telegram.","help_text":"Отправьте ссылку или файл. Дополнительные функции появятся после получения видео/аудио. Для закрытого канала нужен доступ у вас и бота."},
+    "kaa": {"archive":"📦 Arxiv kanalın tańlaw","status":"⚙️ Bot jaǵdayı","errors":"📋 Qátelikler","help":"ℹ️ Járdem","actions":"🎛 Media xızmetleri","pick_ok":"✅ Arxiv kanalı ulandı. Fayllar Telegramda saqlanadı.","pick_bad":"⚠️ Jeke kanal tańlań. Bot hám siz kanal admini bolıwıńız kerek; bot jazba jiberiwge ruqsatlı bolıwı kerek. Kanaldı kóshiriwden qorǵaw óshirilgen bolıwı kerek.","env_fixed":"Arxiv server sazlamasına baylanısqan.","archive_missing":"ℹ️ Arxiv kanalı ele ulanbaǵan. Fayl Telegramda qaladı.","help_text":"Silteme yamasa fayl jiberiń. Video/audio tayar bolǵanda qosımsha xızmetler ashıladı. Jeke kanalda siz hám botqa ruqsat kerek."},
+    "uz": {"archive":"📦 Arxiv kanalini tanlash","status":"⚙️ Bot holati","errors":"📋 Xatoliklar","help":"ℹ️ Yordam","actions":"🎛 Media xizmatlari","pick_ok":"✅ Arxiv kanali ulandi. Fayllar Telegramda saqlanadi.","pick_bad":"⚠️ Yopiq kanalni tanlang. Siz va bot kanal administratori bo‘lishingiz, bot post yubora olishi kerak. Kanalda nusxalash himoyasi o‘chiq bo‘lsin.","env_fixed":"Arxiv server sozlamasida belgilangan.","archive_missing":"ℹ️ Arxiv kanali hali ulanmagan. Fayl Telegramda qoladi.","help_text":"Havola yoki fayl yuboring. Video/audio tayyor bo‘lgach qo‘shimcha xizmatlar ochiladi. Yopiq kanal uchun sizga va botga kirish ruxsati kerak."},
+    "ru": {"archive":"📦 Выбрать канал архива","status":"⚙️ Статус бота","errors":"📋 Ошибки","help":"ℹ️ Помощь","actions":"🎛 Медиафункции","pick_ok":"✅ Канал архива подключён. Файлы хранятся в Telegram.","pick_bad":"⚠️ Выберите закрытый канал. Вы и бот должны быть администраторами; боту нужно право публикации. Защита от пересылки в архиве должна быть выключена.","env_fixed":"Архив задан в настройках сервера.","archive_missing":"ℹ️ Канал архива ещё не подключён. Файл остаётся в Telegram.","help_text":"Отправьте ссылку или файл. Дополнительные функции появятся после получения видео/аудио. Для закрытого канала нужен доступ у вас и бота."},
 }
 BUTTONS = {
     "kaa": ("🎧 Audio alıw", "🎥 Video xabar", "🎵 Qosıqtı tanıw", "🌐 Til", "❌ Biykar etiw"),
@@ -49,7 +49,7 @@ BUTTONS = {
 }
 LANG = {
     "kaa": {
-        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nSilteme yamasa ruqsatlı media fayl jiberiń.",
+        "welcome": "SkachatQr\n\nVideo yamasa audio siltemesin jiberiń.\nInstagram · TikTok · YouTube · Telegram",
         "busy": "⏳ Bot házir bir media menen isleydi. Birazdan qayta urınıń.",
         "working": "⏳ Media tayarlanıp atır...",
         "done": "✅ Tayar!",
@@ -63,7 +63,7 @@ LANG = {
         "notfound": "Qosıqtı anıqlap bolmadı.",
     },
     "uz": {
-        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nHavola yoki ruxsatli media fayl yuboring.",
+        "welcome": "SkachatQr\n\nVideo yoki audio havolasini yuboring.\nInstagram · TikTok · YouTube · Telegram",
         "busy": "⏳ Bot hozir bitta media bilan ishlayapti. Birozdan keyin qayta urinib ko‘ring.",
         "working": "⏳ Media tayyorlanmoqda...",
         "done": "✅ Tayyor!",
@@ -77,7 +77,7 @@ LANG = {
         "notfound": "Qo‘shiq aniqlanmadi.",
     },
     "ru": {
-        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nОтправьте ссылку или разрешённый медиафайл.",
+        "welcome": "SkachatQr\n\nОтправьте ссылку на видео или аудио.\nInstagram · TikTok · YouTube · Telegram",
         "busy": "⏳ Бот обрабатывает один файл. Попробуйте немного позже.",
         "working": "⏳ Обрабатываю медиа...",
         "done": "✅ Готово!",
@@ -146,6 +146,7 @@ class Source:
     message_id: int = 0
     archive_message: int = 0
     kind: str = "video"
+    file_type: str = ""
 
 
 class Bot:
@@ -202,6 +203,8 @@ class Bot:
         self.sources_path = self.data / "sources.json"
         self.errors_path = self.data / "diagnostics.json"
         self.errors = read_json(self.errors_path)
+        self.history_path = self.data / "instagram_deliveries.json"
+        self.history = read_json(self.history_path)
         self.last: dict[int, Source] = {}
         self.active_downloads: dict[int, asyncio.Task] = {}
         self.slot = asyncio.Semaphore(1)
@@ -242,33 +245,30 @@ class Bot:
     def t(self, user: int, key: str) -> str:
         return LANG[self.language(user)].get(key) or EXTRA[self.language(user)].get(key, key)
 
-    def keyboard(self, user: int, *, post: bool = False) -> dict:
+    def keyboard(self, user: int, *, post: bool = False, admin_menu: bool = False) -> dict:
         a, b, c, d, _ = BUTTONS[self.language(user)]
         ui = UI[self.language(user)]
         source = self.last.get(user)
-        if post and source and source.kind in {"video", "audio"}:
-            rows = [[c], [b, a]] if source.kind == "video" else [[c], [a]]
-            rows.append([self.t(user, "menu")])
-        else:
-            rows = [[d, ui["help"]]]
-            if source and source.kind in {"video", "audio"}:
-                rows.insert(0, [ui["actions"]])
-        keyboard = [[{"text": label} for label in row] for row in rows]
-        if self.admin and user == self.admin and not post:
-            keyboard.append([{"text": ui["archive"], "request_chat": {
+        if admin_menu and self.admin and user == self.admin:
+            keyboard = [[{"text": ui["archive"], "request_chat": {
                 "request_id": ARCHIVE_REQUEST_ID, "chat_is_channel": True,
                 "chat_has_username": False, "bot_is_member": True,
-            }}])
-            keyboard.append([{"text": ui["status"]}, {"text": ui["errors"]}])
+            }}], [{"text": self.t(user, "menu")}]]
+        else:
+            if post and source and source.kind in {"video", "audio"}:
+                rows = [[c], [b, a], [self.t(user, "menu")]] if source.kind == "video" else [[c], [self.t(user, "menu")]]
+            else:
+                rows = [[d]]
+            keyboard = [[{"text": label} for label in row] for row in rows]
         return {"keyboard": keyboard, "resize_keyboard": True, "is_persistent": True}
 
     async def tell(self, user: int, text: str, *, keyboard: bool = False, post: bool = False,
-                   markup: dict | None = None) -> dict | None:
+                   markup: dict | None = None, admin_menu: bool = False) -> dict | None:
         payload = {"chat_id": user, "text": text[:4000], "link_preview_options": {"is_disabled": True}}
         if markup:
             payload["reply_markup"] = markup
         elif keyboard:
-            payload["reply_markup"] = self.keyboard(user, post=post)
+            payload["reply_markup"] = self.keyboard(user, post=post, admin_menu=admin_menu)
         try:
             return await self.api("sendMessage", payload)
         except Exception as exc:
@@ -345,7 +345,7 @@ class Bot:
                 return Source(time.time(), file_id=item["file_id"], file_size=int(item.get("file_size") or 0),
                               filename=item.get("file_name") or ("input.mp4" if actual_kind == "video" else "input.bin"),
                               peer=peer, message_id=int(message.get("message_id") or 0),
-                              archive_message=archive_message, kind=actual_kind)
+                              archive_message=archive_message, kind=actual_kind, file_type=field)
         return Source(time.time(), peer=peer, message_id=int(message.get("message_id") or 0), archive_message=archive_message, kind=kind)
 
     async def check_archive(self, bot_id: int, candidate=None, *, verify_admin=False) -> bool:
@@ -377,14 +377,14 @@ class Bot:
         ui = UI[self.language(user)]
         candidate = str(shared.get("chat_id", ""))
         if self.archive_env and self.archive_env != candidate:
-            await self.tell(user, ui["env_fixed"], keyboard=True)
+            await self.tell(user, ui["env_fixed"], keyboard=True, admin_menu=True)
             return
         if not candidate.startswith("-100") or not candidate[1:].isdigit():
-            await self.tell(user, ui["pick_bad"], keyboard=True)
+            await self.tell(user, ui["pick_bad"], keyboard=True, admin_menu=True)
             return
         identity = await self.api("getMe")
         if not await self.check_archive(int(identity["id"]), candidate, verify_admin=True):
-            await self.tell(user, ui["pick_bad"], keyboard=True)
+            await self.tell(user, ui["pick_bad"], keyboard=True, admin_menu=True)
             return
         atomic_json(self.archive_path, {"channel_id": candidate})
         self.archive = candidate
@@ -601,12 +601,83 @@ class Bot:
             raise MediaError("Telegram cloud processing limit.", "size", reason="TELEGRAM_PROCESS_LIMIT")
         raise MediaError(self.t(user, "last"), "no_source")
 
+    def instagram_delivery_key(self, user: int, url: str, audio: bool) -> str:
+        try:
+            parts = urlsplit(url)
+            if parts.scheme not in {"http", "https"} or parts.username or parts.password or parts.port not in (None,80,443):
+                return ""
+        except ValueError:
+            return ""
+        ref = public_instagram_ref(normalize_platform_url(url))
+        return f"{user}:{ref}:{'audio' if audio else 'video'}" if ref else ""
+
+    def remember_instagram_delivery(self, key: str, source: Source) -> None:
+        if not key or not source.file_id or source.file_type not in {"video", "audio", "document"}:
+            return
+        now = time.time()
+        # Store only Telegram message/file references, never media or raw URLs.
+        # Each entry belongs to the original requesting user; no shared cache.
+        self.history = {k:v for k,v in self.history.items() if isinstance(v,dict)
+                        and isinstance(v.get("saved"),(int,float)) and now-v["saved"] <= 86400}
+        self.history[key] = {"saved":now, "source":{**vars(source),"path":None}}
+        if len(self.history) > 500:
+            self.history = dict(sorted(self.history.items(),key=lambda item:item[1]["saved"],reverse=True)[:500])
+        try:
+            atomic_json(self.history_path, self.history)
+        except OSError:
+            LOG.warning("Could not save delivered Instagram references.")
+
+    async def replay_instagram_delivery(self, user: int, key: str) -> bool:
+        if not key or not key.startswith(f"{user}:"):
+            return False
+        item = self.history.get(key)
+        if not isinstance(item,dict) or not isinstance(item.get("saved"),(int,float)) or time.time()-item["saved"] > 86400:
+            return False
+        try:
+            source = Source(**item["source"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        methods = {"video":"sendVideo", "audio":"sendAudio", "document":"sendDocument"}
+        if not source.file_id or source.file_type not in methods:
+            return False
+        await report_progress("upload", None)
+        archive = self.archive if self.archive_ready else None
+        if archive and str(source.peer) == str(archive) and source.archive_message:
+            # Reuse an already delivered original from the current private archive.
+            try:
+                await self.api("copyMessage",{"chat_id":user,"from_chat_id":archive,"message_id":source.archive_message})
+                self.remember(user,replace(source,stamp=time.time(),path=None))
+                return True
+            except TelegramError as exc:
+                if exc.code not in {400,403}:
+                    raise
+        target = archive or user
+        try:
+            sent = await self.api(methods[source.file_type],{"chat_id":target,source.file_type:source.file_id})
+        except TelegramError as exc:
+            if exc.code not in {400,403}:
+                raise
+            # Missing/revoked Telegram reference: only then fetch the original URL again.
+            return False
+        if archive:
+            mid = int(sent["message_id"])
+            await self.api("copyMessage",{"chat_id":user,"from_chat_id":archive,"message_id":mid})
+            current = self.source_from_message(sent,peer=archive,archive_message=mid)
+        else:
+            current = self.source_from_message(sent)
+        current.kind = source.kind
+        self.remember(user,current)
+        return True
+
     async def handle_link(self, user: int, url: str, work: Path, audio: bool = False) -> None:
         tg = parse_telegram(url)
         if tg:
             await self.telegram_link(user, *tg, work)
             if audio:
                 await self.transform(user, work, "audio")
+            return
+        key = self.instagram_delivery_key(user, url, audio)
+        if await self.replay_instagram_delivery(user, key):
             return
         path = await download_web(url, work, max_bytes=self.max_bytes, height=self.height,
                                   seconds=self.duration, timeout=self.timeout,
@@ -616,6 +687,8 @@ class Bot:
             await self.publish_media(user, converted, work)
         else:
             await self.publish_media(user, path, work)
+        if key and user in self.last:
+            self.remember_instagram_delivery(key,self.last[user])
 
     async def transform(self, user: int, work: Path, kind: str) -> None:
         source = await self.resolve_source(user, work)
@@ -707,7 +780,8 @@ class Bot:
                         await asyncio.wait_for(func(Path(name)), timeout=self.timeout + 30)
                 finally:
                     PROGRESS.reset(token)
-            await self.tell(user, self.t(user, "done"), keyboard=True, post=bool(self.last.get(user) and self.last[user].kind in {"video", "audio"}))
+            if service in {"download", "telegram_file"} or (service == "audio" and request):
+                await self.tell(user, self.t(user, "done"), keyboard=True, post=bool(self.last.get(user) and self.last[user].kind in {"video", "audio"}))
         except asyncio.CancelledError:
             await self.tell(user, self.t(user, "cancel"), keyboard=True)
         except Exception as exc:
@@ -840,7 +914,12 @@ class Bot:
             return
         if command in {"/admin", "/status", "/errors"}:
             if self.admin and user == self.admin:
-                if command == "/errors":
+                if command == "/admin":
+                    identity = await self.api("getMe")
+                    self.archive_ready = await self.check_archive(int(identity["id"]))
+                    status = {"kaa":"Arxiv","uz":"Arxiv","ru":"Архив"}[self.language(user)]
+                    await self.tell(user, f"{status}: {chr(9989) if self.archive_ready else chr(9888)}", keyboard=True, admin_menu=True)
+                elif command == "/errors":
                     if not self.errors:
                         await self.tell(user, {"kaa":"✅ Qátelik joq.","uz":"✅ Xatolik yo‘q.","ru":"✅ Ошибок нет."}[self.language(user)], keyboard=True)
                     for item in sorted(self.errors.values(), key=lambda e:e.get("time", 0), reverse=True)[:5]:
