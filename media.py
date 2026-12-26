@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+from contextlib import nullcontext
 import json
 import ipaddress
 import importlib.metadata
@@ -284,13 +285,16 @@ async def stop_process(process: asyncio.subprocess.Process) -> None:
     await process.wait()
 
 
-async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, duration: float = 0) -> None:
+async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, duration: float = 0,
+                      stdout_path: Path | None = None, stage: str = "worker") -> None:
     """Kill the complete child process group on timeout, cancellation, or disk overflow."""
     error_log = work / "worker.stderr"
-    with error_log.open("wb") as log:
+    with error_log.open("wb") as log, (stdout_path.open("wb") if stdout_path else nullcontext(None)) as captured:
+        if stdout_path:
+            stdout_path.chmod(0o600)
         proc = await asyncio.create_subprocess_exec(
             *args, cwd=str(work), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=log,
+            stdout=captured if captured else asyncio.subprocess.PIPE, stderr=log,
             start_new_session=(os.name == "posix"),
         )
         async def read_progress():
@@ -307,7 +311,7 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, 
                         await report_progress("convert", min(99, int(int(value.split("=", 1)[1]) / (duration * 1000000) * 100)))
                     except ValueError:
                         pass
-        reader = asyncio.create_task(read_progress())
+        reader = asyncio.create_task(read_progress()) if proc.stdout else None
         waiter = asyncio.create_task(proc.wait())
         began = asyncio.get_running_loop().time()
         try:
@@ -325,15 +329,19 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, 
                 with error_log.open("rb") as recorded:
                     recorded.seek(max(0, error_log.stat().st_size - 16384))
                     stderr = recorded.read().decode("utf-8", errors="replace")
-                error = classify_worker_error(stderr, "yt_dlp" in args[:4])
-                LOG.warning("Worker failed: %s (exit %s)", error.code, proc.returncode)
+                # yt-dlp warnings may mention a login even when the actual fatal
+                # failure is a separate merge/network issue. Classify fatal lines first.
+                fatal = "\n".join(line for line in stderr.splitlines() if "ERROR:" in line.upper())
+                error = classify_worker_error(fatal or stderr, "yt_dlp" in args[:4])
+                LOG.warning("%s failed: %s (exit %s)", stage, error.code, proc.returncode)
                 raise error
         finally:
             if not waiter.done():
                 await stop_process(proc)
                 await waiter
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+            if reader:
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
     error_log.unlink(missing_ok=True)
 
 
@@ -457,6 +465,58 @@ async def download_direct(url: str, work: Path, *, max_bytes: int, seconds: int,
     raise MediaError("Media yo‘naltirish limiti oshdi.", "invalid_url")
 
 
+def is_instagram_post(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return (parts.hostname or "").lower() in {"instagram.com", "www.instagram.com", "m.instagram.com"} and bool(
+            re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parts.path))
+    except ValueError:
+        return False
+
+
+def validate_public_instagram_info(info: dict) -> None:
+    """Accept only a single publicly accessible Instagram media result.
+    Never authenticate or use this path for gated, private, paid or DRM media."""
+    if info.get("extractor_key") != "Instagram" or info.get("_type") not in (None, "video"):
+        raise MediaError("Bu havolada bitta Instagram videosi topilmadi.", "unsupported")
+    if info.get("availability") not in (None, "public", "unlisted") or info.get("has_drm") or info.get("is_live"):
+        raise MediaError("Media yopiq, himoyalangan yoki jonli.", "protected")
+    streams = info.get("requested_formats") or [info]
+    if not streams or len(streams) > 2:
+        raise MediaError("Instagram formati aniqlanmadi.", "format")
+    for stream in streams:
+        if stream.get("has_drm"):
+            raise MediaError("Media himoyalangan.", "protected")
+        try:
+            u = urlsplit(stream.get("url") or "")
+            host = (u.hostname or "").lower()
+            if u.scheme != "https" or u.username or u.password or u.port not in (None, 443) or not (
+                host.endswith(".cdninstagram.com") or host.endswith(".fbcdn.net")
+            ):
+                raise ValueError
+        except ValueError as exc:
+            raise MediaError("Instagram ochiq CDN formati aniqlanmadi.", "format") from exc
+
+
+async def extract_instagram_info(url: str, attempt: Path, selector: str, seconds: int, timeout: int) -> Path:
+    """Fetch public metadata exactly once, then pass it to yt-dlp's supported
+    --load-info-json mode. This avoids performing the extractor twice.
+    No cookies, account sessions, private media, or external provider."""
+    path = attempt / "public-info.json"
+    cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--simulate", "--dump-single-json",
+           "--no-playlist", "--no-cache-dir", "--socket-timeout", "20", "--retries", "1",
+           "--extractor-retries", "1", "--match-filter", f"!is_live & duration <=? {seconds}",
+           "--format", selector, "--output", str(attempt / "media.%(ext)s"), "--", url]
+    await run_bounded(cmd, attempt, 4 * MIB, min(70, timeout), stdout_path=path, stage="instagram_metadata")
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+        validate_public_instagram_info(info)
+    except (OSError, ValueError, TypeError) as exc:
+        raise MediaError("Instagram media ma’lumotlarini tekshirib bo‘lmadi.", "format") from exc
+    LOG.info("Instagram public metadata selected; starting media transfer")
+    return path
+
+
 async def download_web(url: str, work: Path, *, max_bytes: int, height: int, seconds: int,
                        timeout: int, allowed: tuple[str, ...], audio: bool = False) -> Path:
     direct_target(url)
@@ -495,9 +555,22 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
             cmd += ["--force-ipv4"]
         await report_progress("download", 0)
-        cmd += ["--", url]
         try:
-            await run_bounded(cmd, attempt, max_bytes * 3 + 8 * MIB, max(1, int(remaining)))
+            public_info = None
+            if is_instagram_post(url):
+                public_info = await extract_instagram_info(url, attempt, selector, seconds, max(1,int(remaining)))
+                cmd += ["--load-info-json", str(public_info)]
+            else:
+                cmd += ["--", url]
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 1:
+                raise MediaError("Yuklash vaqti tugadi.", "timeout")
+            if public_info:
+                await run_bounded(cmd, attempt, max_bytes * 3 + 8 * MIB, max(1, int(remaining)), stage="instagram_transfer")
+            else:
+                await run_bounded(cmd, attempt, max_bytes * 3 + 8 * MIB, max(1, int(remaining)))
+            if public_info:
+                public_info.unlink(missing_ok=True)
             candidates = [
                 p for p in attempt.glob("media.*") if p.suffix.lower() not in {".part", ".ytdl", ".json"}
                 and not p.name.endswith(".temp.mp4") and p.is_file()

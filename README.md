@@ -70,3 +70,5 @@ Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga
 - Python 3.11 joriy hostingda tekshirilgan; FFmpeg/FFprobe kerak. Joriy aiohttp Telegram Bot API va Pyrogram saqlangan. YouTube IP-login cheklovini kod orqali bartaraf etish kafolatlanmaydi.
 
 - Instagram/TikTok share URL tracking parametrlari olib tashlanadi. Uzilib qolgan tarmoq so‘rovi bir marta xuddi shu sifatda qayta uriniladi; ochiq rate-limit va login cheklovlari qayta urinish bilan chetlab o‘tilmaydi.
+
+- Instagram ochiq postlari uchun metadata bir marta olinadi; yt-dlp `--load-info-json` orqali o‘sha tekshirilgan natijadan faylni oladi. Faqat ochiq Instagram CDN manbalari ishlatiladi; metadata fayli vaqtinchalik va maxfiy. Login talab qilingan yoki DRM/yopiq postlar chetlab o‘tilmaydi.

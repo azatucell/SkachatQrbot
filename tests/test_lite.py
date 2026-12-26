@@ -16,6 +16,7 @@ from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
     probe_media, ensure_iphone_video, progress_percent, direct_target, PublicResolver, normalize_platform_url,
+    validate_public_instagram_info, is_instagram_post,
 )
 
 
@@ -67,8 +68,18 @@ class URLTests(unittest.TestCase):
         self.assertIn("filesize<=?12345", selector)
         self.assertIn("[vcodec!=?none][acodec!=?none]", selector)
 
+    def test_instagram_public_info_validation(self):
+        public={"extractor_key":"Instagram","requested_formats":[{"url":"https://scontent.example.cdninstagram.com/example.mp4"}]}
+        validate_public_instagram_info(public)
+        for info in ({**public,"availability":"private"}, {**public,"has_drm":True},
+                     {"extractor_key":"Instagram","url":"https://127.0.0.1/private"},
+                     {"extractor_key":"Youtube","url":"https://scontent.example.cdninstagram.com/example.mp4"}):
+            with self.assertRaises(MediaError):
+                validate_public_instagram_info(info)
+
     def test_platform_share_url_cleanup(self):
         self.assertEqual(normalize_platform_url("https://www.instagram.com/reel/Ab_C12/?igsh=tracking"),"https://www.instagram.com/reel/Ab_C12/")
+        self.assertTrue(is_instagram_post("https://www.instagram.com/reel/Ab_C12/"))
         self.assertEqual(normalize_platform_url("https://www.tiktok.com/@example/video/12345?share_token=x"),"https://www.tiktok.com/@example/video/12345")
         self.assertEqual(normalize_platform_url("https://youtube.com/watch?v=abc&list=xyz"),"https://youtube.com/watch?v=abc&list=xyz")
         self.assertEqual(normalize_platform_url("https://instagram.com.example.org/reel/abc/?igsh=x"),"https://instagram.com.example.org/reel/abc/?igsh=x")
@@ -226,11 +237,28 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                     raise MediaError("connection reset","network")
                 (target/"media.mp4").write_bytes(b"test")
             with patch("media.validate_web_url", new=AsyncMock()), patch("media.run_bounded", side_effect=worker), patch("media.ffmpeg_merge_args", return_value=[]), patch("media.asyncio.sleep",new=AsyncMock()):
-                result=await download_web("https://www.instagram.com/reel/Ab_C12/?igsh=tracking",Path(folder),max_bytes=MIB,height=480,seconds=60,timeout=60,allowed=DEFAULT_DOMAINS)
+                result=await download_web("https://www.tiktok.com/@example/video/12345?share_token=x",Path(folder),max_bytes=MIB,height=480,seconds=60,timeout=60,allowed=DEFAULT_DOMAINS)
             self.assertEqual(len(calls),2)
-            self.assertEqual(calls[0][-1],"https://www.instagram.com/reel/Ab_C12/")
+            self.assertEqual(calls[0][-1],"https://www.tiktok.com/@example/video/12345")
             self.assertEqual(calls[0][calls[0].index("--format")+1],calls[1][calls[1].index("--format")+1])
             self.assertEqual(result.read_bytes(),b"test")
+
+    async def test_instagram_uses_single_public_info(self):
+        with tempfile.TemporaryDirectory() as folder:
+            calls=[]
+            async def worker(args,target,limit,timeout,**kwargs):
+                calls.append(args)
+                if kwargs.get("stdout_path"):
+                    kwargs["stdout_path"].write_text('{"extractor_key":"Instagram","url":"https://scontent.example.cdninstagram.com/original.mp4"}')
+                else:
+                    (target/"media.mp4").write_bytes(b"original")
+            with patch("media.validate_web_url",new=AsyncMock()),patch("media.run_bounded",side_effect=worker),patch("media.ffmpeg_merge_args",return_value=[]):
+                result=await download_web("https://www.instagram.com/reel/Ab_C12/?igsh=tracking",Path(folder),max_bytes=MIB,height=480,seconds=60,timeout=60,allowed=DEFAULT_DOMAINS)
+            self.assertEqual(len(calls),2)
+            self.assertIn("--simulate",calls[0])
+            self.assertIn("--load-info-json",calls[1])
+            self.assertNotIn("https://www.instagram.com/reel/Ab_C12/",calls[1])
+            self.assertEqual(result.read_bytes(),b"original")
 
     async def test_platform_block_is_not_retried(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -284,6 +312,15 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                     result = await download_web(url, work, max_bytes=5*MIB, height=480,
                                                 seconds=60, timeout=30, allowed=("127.0.0.1",))
                 self.assertEqual(result.read_bytes(), original.read_bytes())
+                # Same two-step protocol as Instagram, with our own synthetic local clip.
+                info_dir = root / "info-test"
+                info_dir.mkdir()
+                info_path = info_dir / "original.json"
+                import sys
+                await run_bounded([sys.executable,"-m","yt_dlp","--ignore-config","--simulate","--dump-single-json","--no-playlist","--",url],info_dir,4*MIB,30,stdout_path=info_path,stage="test_info")
+                self.assertTrue(info_path.is_file())
+                await run_bounded([sys.executable,"-m","yt_dlp","--ignore-config","--no-playlist","--output",str(info_dir/"restored.%(ext)s"),"--load-info-json",str(info_path)],info_dir,8*MIB,30)
+                self.assertEqual((info_dir/"restored.mp4").read_bytes(),original.read_bytes())
             finally:
                 await asyncio.to_thread(server.shutdown)
                 server.server_close()
