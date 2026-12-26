@@ -68,3 +68,5 @@ Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga
 - Super Download: qo‘shimcha ommaviy platformalar, xavfsiz tekshirilgan ommaviy bevosita audio/video URL va administrator tomonidan EXTRA_ALLOWED_DOMAINS orqali kiritilgan ishonchli domenlar. Xususiy tarmoq, pullik/himoyalangan/view-once mediani aylanib o‘tishga yo‘l qo‘yilmaydi.
 - Watermark/reklama funksiyasi, tugmalari va FFmpeg overlay qo‘llanilmaydi. Yuklangan asl medianing mavjud logotipi o‘zgartirilmaydi.
 - Python 3.11 joriy hostingda tekshirilgan; FFmpeg/FFprobe kerak. Joriy aiohttp Telegram Bot API va Pyrogram saqlangan. YouTube IP-login cheklovini kod orqali bartaraf etish kafolatlanmaydi.
+
+- Instagram/TikTok share URL tracking parametrlari olib tashlanadi. Uzilib qolgan tarmoq so‘rovi bir marta xuddi shu sifatda qayta uriniladi; ochiq rate-limit va login cheklovlari qayta urinish bilan chetlab o‘tilmaydi.

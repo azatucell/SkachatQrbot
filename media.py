@@ -129,7 +129,11 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     value = stderr.lower()
     if not downloader:
         return MediaError("Media faylini qayta ishlab bo‘lmadi. Fayl formati yoki audio/video yo‘lakchasini tekshiring.", "conversion")
-    if any(x in value for x in ("sign in to confirm", "not a bot", "login required", "log in", "login to", "authentication required", "cookies are required", "requires authentication")):
+    # Anonymous Instagram access throttling is not a missing Python dependency.
+    # Do not immediately re-request a platform that is explicitly rate limiting.
+    if any(x in value for x in ("exceeded the rate-limit", "rate-limit for accessing", "too many requests", "http error 429")):
+        return MediaError("Sayt ochiq havolalarga vaqtincha so‘rov limitini qo‘ydi.", "platform_rate")
+    if any(x in value for x in ("sign in to confirm", "not a bot", "login required", "log in", "login to", "authentication required", "cookies are required", "requires authentication", "redirected to the login page", "locked behind the login page")):
         return MediaError("Sayt ushbu serverdan kirishni cheklayapti yoki hisobga kirishni talab qilmoqda. Ruxsatli faylni bevosita botga yuboring.", "platform_auth")
     if any(x in value for x in ("http error 429", "too many requests", "rate limit", "http error 403", "access denied", "forbidden")):
         return MediaError("Sayt serverga vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring yoki ruxsatli media faylini yuboring.", "platform_block")
@@ -176,6 +180,29 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 def extract_url(text: str) -> str | None:
     match = re.search(r"https?://[^\s<>]+", text or "", re.I)
     return match.group().rstrip(".,);]") if match else None
+
+
+def normalize_platform_url(url: str) -> str:
+    """Remove only known social share/tracking query strings, not access credentials."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.scheme not in {"http", "https"} or parts.username or parts.password or parts.port not in (None, 80, 443):
+            return url
+        if host in {"instagram.com", "www.instagram.com", "m.instagram.com"}:
+            match = re.fullmatch(r"/(reel|reels|p|tv)/([A-Za-z0-9_-]+)/?", parts.path)
+            if match:
+                section = "reel" if match.group(1) == "reels" else match.group(1)
+                return f"https://www.instagram.com/{section}/{match.group(2)}/"
+        if host in {"www.tiktok.com", "tiktok.com", "m.tiktok.com"}:
+            match = re.fullmatch(r"/(@[A-Za-z0-9_.-]+/video/\d+)/?", parts.path)
+            if match:
+                return "https://www.tiktok.com/" + match.group(1)
+        if host in {"vm.tiktok.com", "vt.tiktok.com"} and re.fullmatch(r"/[A-Za-z0-9]+/?", parts.path):
+            return f"https://{host}{parts.path}"
+    except ValueError:
+        pass
+    return url
 
 
 def parse_telegram(url: str) -> tuple[str | int, int] | None:
@@ -432,6 +459,8 @@ async def download_direct(url: str, work: Path, *, max_bytes: int, seconds: int,
 
 async def download_web(url: str, work: Path, *, max_bytes: int, height: int, seconds: int,
                        timeout: int, allowed: tuple[str, ...], audio: bool = False) -> Path:
+    direct_target(url)
+    url = normalize_platform_url(url)
     host = direct_target(url).lower().rstrip(".")
     if not any(host == d or host.endswith("." + d) for d in allowed):
         return await download_direct(url, work, max_bytes=max_bytes, seconds=seconds, timeout=timeout)
@@ -442,6 +471,7 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
     deadline = asyncio.get_running_loop().time() + timeout
     node = node_runtime()
     last_error = None
+    network_retries = 0
     for index, quality in enumerate(heights):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 1:
@@ -452,8 +482,8 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         cmd = [
             sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
             "--no-cache-dir", "--progress", "--newline", "--progress-template", "download:SKACHAT_PROGRESS %(progress._percent_str)s", "--quiet",
-            "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
-            "--extractor-retries", "1", "--concurrent-fragments", "1",
+            "--socket-timeout", "25", "--retries", "2", "--fragment-retries", "2",
+            "--extractor-retries", "2", "--concurrent-fragments", "1",
             "--max-filesize", str(max_bytes),
             "--match-filter", f"!is_live & duration <=? {seconds}",
             "--format", selector, "--output", str(attempt / "media.%(ext)s"),
@@ -480,8 +510,15 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         except MediaError as exc:
             last_error = exc
             shutil.rmtree(attempt, ignore_errors=True)
-            # Reduce quality only for size/format failures. Never repeatedly hit
-            # a site that expressly denies access or requires authentication.
+            # One bounded retry for a genuine network interruption. Authentication
+            # and explicit rate/access blocks are not retried.
+            if exc.code == "network" and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
+                network_retries += 1
+                heights.insert(index + 1, quality)
+                LOG.info("Retrying once after transient network interruption")
+                await asyncio.sleep(2)
+                continue
+            # Reduce quality only for size/format failures.
             if exc.code not in {"size", "format"} or index == len(heights) - 1:
                 raise
             LOG.info("Retrying media at lower quality after %s", exc.code)

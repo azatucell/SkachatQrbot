@@ -15,7 +15,7 @@ from main import Bot, Source, ConfigurationError, load_configuration
 from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
-    probe_media, ensure_iphone_video, progress_percent, direct_target, PublicResolver,
+    probe_media, ensure_iphone_video, progress_percent, direct_target, PublicResolver, normalize_platform_url,
 )
 
 
@@ -55,7 +55,8 @@ class URLTests(unittest.TestCase):
 
     def test_worker_error_classification(self):
         self.assertEqual(classify_worker_error("Sign in to confirm you’re not a bot", True).code, "platform_auth")
-        self.assertEqual(classify_worker_error("HTTP Error 429: Too Many Requests", True).code, "platform_block")
+        self.assertEqual(classify_worker_error("HTTP Error 429: Too Many Requests", True).code, "platform_rate")
+        self.assertEqual(classify_worker_error("You have exceeded the rate-limit for accessing posts anonymously", True).code, "platform_rate")
         self.assertEqual(classify_worker_error("Requested format is not available", True).code, "format")
         err = classify_worker_error("private video https://example.test/secret", True)
         self.assertEqual(err.code, "unavailable")
@@ -65,6 +66,12 @@ class URLTests(unittest.TestCase):
         selector = direct_format(480, 12345)
         self.assertIn("filesize<=?12345", selector)
         self.assertIn("[vcodec!=?none][acodec!=?none]", selector)
+
+    def test_platform_share_url_cleanup(self):
+        self.assertEqual(normalize_platform_url("https://www.instagram.com/reel/Ab_C12/?igsh=tracking"),"https://www.instagram.com/reel/Ab_C12/")
+        self.assertEqual(normalize_platform_url("https://www.tiktok.com/@example/video/12345?share_token=x"),"https://www.tiktok.com/@example/video/12345")
+        self.assertEqual(normalize_platform_url("https://youtube.com/watch?v=abc&list=xyz"),"https://youtube.com/watch?v=abc&list=xyz")
+        self.assertEqual(normalize_platform_url("https://instagram.com.example.org/reel/abc/?igsh=x"),"https://instagram.com.example.org/reel/abc/?igsh=x")
 
     def test_direct_target_rejects_local(self):
         for url in ["http://127.0.0.1/a.mp4","http://[::1]/video","http://169.254.169.254/a","https://user:password@example.org/a","http://localhost/test","http://example.org:8080/a"]:
@@ -210,6 +217,21 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("height<=360", calls[1][calls[1].index("--format") + 1])
             self.assertEqual(result.read_bytes(), b"test-media")
 
+    async def test_transient_network_retry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            calls = []
+            async def worker(args, target, limit, timeout):
+                calls.append(args)
+                if len(calls)==1:
+                    raise MediaError("connection reset","network")
+                (target/"media.mp4").write_bytes(b"test")
+            with patch("media.validate_web_url", new=AsyncMock()), patch("media.run_bounded", side_effect=worker), patch("media.ffmpeg_merge_args", return_value=[]), patch("media.asyncio.sleep",new=AsyncMock()):
+                result=await download_web("https://www.instagram.com/reel/Ab_C12/?igsh=tracking",Path(folder),max_bytes=MIB,height=480,seconds=60,timeout=60,allowed=DEFAULT_DOMAINS)
+            self.assertEqual(len(calls),2)
+            self.assertEqual(calls[0][-1],"https://www.instagram.com/reel/Ab_C12/")
+            self.assertEqual(calls[0][calls[0].index("--format")+1],calls[1][calls[1].index("--format")+1])
+            self.assertEqual(result.read_bytes(),b"test")
+
     async def test_platform_block_is_not_retried(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch("media.validate_web_url", new=AsyncMock()), patch("media.run_bounded", new=AsyncMock(side_effect=MediaError("blocked", "platform_auth"))) as worker, patch("media.ffmpeg_merge_args", return_value=[]):
@@ -298,6 +320,16 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((video["width"],video["height"]),(120,160))
             self.assertEqual(video["codec_name"],"h264")
             self.assertFalse(any(s["codec_type"]=="audio" for s in data["streams"]))
+            # Instagram can return VP9 video together with AAC. Use our own
+            # silent test pattern to verify the same codec combination locally.
+            vp9 = work / "vp9.mp4"
+            subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","color=green:s=160x240:d=1","-f","lavfi","-i","anullsrc=r=44100:cl=mono","-shortest","-c:v","libvpx-vp9","-threads","1","-c:a","aac",str(vp9)],check=True)
+            result = await ensure_iphone_video(vp9,work,5*MIB,30)
+            data = await probe_media(result)
+            video=next(s for s in data["streams"] if s["codec_type"]=="video")
+            audio=next(s for s in data["streams"] if s["codec_type"]=="audio")
+            self.assertEqual((video["width"],video["height"],video["codec_name"]),(160,240,"h264"))
+            self.assertEqual(audio["codec_name"],"aac")
 
 
 if __name__ == "__main__":

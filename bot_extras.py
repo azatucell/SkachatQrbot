@@ -14,6 +14,7 @@ ERRORS = {
  "protected": ("Bul media qorǵalǵan.", "Bu media himoyalangan. Yuklashga ruxsat yo‘q.", "Материал защищён от пересылки."),
  "telegram_access": ("Kanalǵa kirıw ruqsatı joq. Fayldı jiberiń.", "Bot kanalga kira olmadi. Ruxsatli faylni yuboring.", "Нет доступа к каналу. Отправьте разрешённый файл."),
  "platform_auth": ("Sayt bul serverge kirıwdi shekleydi.", "Sayt hostingdan kirishni cheklayapti yoki hisobga kirishni talab qilyapti.", "Сайт ограничил доступ с сервера или требует вход."),
+ "platform_rate": ("Sayt ashıq siltemelerge waqtınsha shek qoydı. Keyinirek urınıń.", "Sayt ochiq havolalarga vaqtincha so‘rov limitini qo‘ydi. Keyinroq urinib ko‘ring.", "Сайт временно ограничил запросы к публичным ссылкам. Попробуйте позже."),
  "platform_block": ("Sayt waqtınsha ruqsat bermedi.", "Sayt vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring.", "Сайт временно ограничил доступ. Попробуйте позже."),
  "unavailable": ("Media tabılmadı yamasa jabıq.", "Media topilmadi, yopiq yoki o‘chirilgan.", "Материал недоступен, закрыт или удалён."),
  "timeout": ("Waqıt tamamlandı.", "Yuklash vaqti tugadi.", "Время обработки истекло."),
