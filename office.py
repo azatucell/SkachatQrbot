@@ -73,8 +73,24 @@ for lang, labels in {
         "archive_confirm":"Подтвердить этот канал как архив?","archive_approve":"Подтвердить","archive_test":"Связь с архивным каналом проверена.","archive_connected":"✅ Архивный канал подключён.","archive_confirm_sent":"Проверьте сообщение с подтверждением в личном чате бота.","archive_confirm_expired":"Запрос устарел. Напишите /kanal в канале снова.","archive_busy":"Дождитесь завершения загрузки и подтвердите снова."}
 }.items(): LABELS[lang].update(labels)
 
-LANG_CHOICES = {"O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
-LANG_INPUT = {**LANG_CHOICES, "🇺🇿 O‘zbekcha":"uz"}
+# Keep all previously displayed labels working during migration.
+MENU_KEYS=("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors","manual")
+LEGACY_MAIN.update({v[k]:k for v in LABELS.values() for k in MENU_KEYS})
+for labels in LABELS.values():
+    for key,icon in {"save":"📥","extra":"🧩","help":"💬","admin":"⚙️","choose_sub":"📢","toggle":"🔄","status":"📡","errors":"📋","manual":"🔗","archive_approve":"✅","song_listen":"🎵"}.items():
+        labels[key]=icon+" "+labels[key]
+    for word,icon in (("Instagram","📸"),("TikTok","🎬"),("YouTube","▶️"),("Telegram","✈️"),("Super Download","🌐"),
+                      ("Audio","🎧"),("Аудио","🎧"),("Domalaq video","🎥"),("Dumaloq video","🎥"),("Круглое видео","🎥"),("Shazam","🎵")):
+        labels["save_intro"]=labels["save_intro"].replace("\n"+word+" —","\n"+icon+" "+word+" —")
+    labels["save_intro"]="📥 "+labels["save_intro"]
+for lang, labels in {
+ "kaa":{"song_audio":"🎧 Jiberilgen fayldıń audiosı","song_audio_help":"Bul siz jibergen medianıń audiosı, qosıqtıń tolıq studiya nusqası emes.","song_audio_stale":"Aldınǵı media joq. Fayldı qayta jiberiń.","song_link_help":"Qosıqtı rásmiy betinde ashıń."},
+ "uz":{"song_audio":"🎧 Yuborgan faylingiz audiosi","song_audio_help":"Bu siz yuborgan medianing audiosi; qo‘shiqning to‘liq studiya nusxasi emas.","song_audio_stale":"Oldingi media mavjud emas. Faylni qayta yuboring.","song_link_help":"Qo‘shiqni rasmiy musiqa sahifasida oching."},
+ "ru":{"song_audio":"🎧 Аудио из вашего файла","song_audio_help":"Это аудио из отправленного вами файла, а не полная студийная запись песни.","song_audio_stale":"Предыдущий файл недоступен. Отправьте его снова.","song_link_help":"Откройте песню на официальной музыкальной странице."}
+}.items(): LABELS[lang].update(labels)
+
+LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷🇺 Русский":"ru"}
+LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
 RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
 ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual"}
@@ -189,6 +205,15 @@ class OfficeMixin:
                "",f'{l("since")}: {time.strftime("%Y-%m-%d",time.gmtime(self.stats["since"]))}']
         return "\n".join(lines)
 
+    @staticmethod
+    def custom_label(name,kind):
+        icon={"save":"📥","audio":"🎧","note":"🎥","recognize":"🎵"}.get(kind,"🔗")
+        return icon+" "+name if not name.startswith(icon+" ") else name
+
+    @staticmethod
+    def rows_of_three(items):
+        return [items[i:i+3] for i in range(0,len(items),3)]
+
     def office_keyboard(self,user,screen="main"):
         l=lambda k:self.office_label(user,k)
         a,b,c,d,_=self._office_buttons[self.language(user)]
@@ -202,21 +227,21 @@ class OfficeMixin:
         elif screen=="save":
             rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="extra":
-            rows=[[name] for name in self.office_settings["services"]]
+            rows=self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
         elif screen=="result":
-            rows=[[c],[b,a]] if source and source.kind=="video" else [[c]] if source and source.kind=="audio" else []
+            rows=[[c,b,a]] if source and source.kind=="video" else [[c,a]] if source and source.kind=="audio" else []
         elif screen=="language":
-            rows=[[name] for name in LANG_CHOICES]
+            rows=self.rows_of_three(list(LANG_CHOICES))
         elif screen=="admin":
-            rows=[[l("archive"),l("sub")],[l("stats"),l("services")]]
+            rows=[[l("archive"),l("sub"),l("stats")],[l("services")]]
         elif screen=="archive":
-            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":channel_request(self._archive_request,archive=True)}],[l("manual")],[l("status"),l("errors")]]
+            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":channel_request(self._archive_request,archive=True)}],[l("manual"),l("status"),l("errors")]]
         elif screen=="subscription":
-            rows=[[{"text":l("choose_sub"),"request_chat":channel_request(SUB_REQUEST_ID,archive=False)}],[l("manual")],[l("toggle")]]
+            rows=[[{"text":l("choose_sub"),"request_chat":channel_request(SUB_REQUEST_ID,archive=False)}],[l("manual"),l("toggle")]]
         elif screen=="services":
-            rows=[[l("new")],[l("remove")]]
+            rows=[[l("new"),l("remove")]]
         elif screen=="remove_service":
-            rows=[[name] for name in self.office_settings["services"]]
+            rows=self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
         elif screen=="subscribe":
             rows=[[l("check_sub")]]
         else:
@@ -248,7 +273,7 @@ class OfficeMixin:
                   "subscription":f'{l("sub")}: '+(l("sub_on") if self.office_settings["subscription"].get("enabled") else l("sub_off"))
                   }.get(screen,l("pick"))
         if greet:
-            text="<b>"+GREETING+"</b>\n\n"+html.escape(text)
+            text="🤝 <b>"+GREETING+"</b>\n\n"+html.escape(text)
         async with self.office_locks.setdefault(user,asyncio.Lock()):
             previous=self.office_messages.get(user)
             msg=await self.tell(user,text,markup=self.office_keyboard(user,screen),parse_mode="HTML" if greet else None)
@@ -340,7 +365,7 @@ class OfficeMixin:
         # Only textual messages may be menu presses; never delete user media.
         if not message.get("text"):
             return False
-        keys={v[k]:k for v in LABELS.values() for k in ("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors","manual")}
+        keys={v[k]:k for v in LABELS.values() for k in MENU_KEYS}
         keys={**LEGACY_MAIN,**keys}
         action=keys.get(text)
         if command in {"/status","/errors","/help"}:
@@ -397,7 +422,7 @@ class OfficeMixin:
             return True
         if screen=="add_service" and self.is_admin(user):
             name,sep,kind=text.partition("|");name=name.strip();kind=kind.strip()
-            reserved=set(keys)|set(PLATFORMS)|set(LANG_CHOICES)|{s for b in self._office_buttons.values() for s in b}|{self.t(user,"menu")}
+            reserved=set(keys)|set(PLATFORMS)|set(LANG_INPUT)|{s for b in self._office_buttons.values() for s in b}|{self.t(user,"menu")}
             valid=kind in {"save","audio","note","recognize"}
             if kind.startswith("https://"):
                 try:
@@ -410,11 +435,13 @@ class OfficeMixin:
             await self.delete_ui_message(user,message.get("message_id"))
             await self.show_screen(user,"services",l("added"))
             return True
-        if screen=="remove_service" and self.is_admin(user) and text in self.office_settings["services"]:
-            self.office_settings["services"].pop(text);self.save_office()
+        service_name=next((name for name,kind in self.office_settings["services"].items()
+                           if text in {name,self.custom_label(name,kind)}),None)
+        if screen=="remove_service" and self.is_admin(user) and service_name:
+            self.office_settings["services"].pop(service_name);self.save_office()
             await self.delete_ui_message(user,message.get("message_id"))
             await self.show_screen(user,"services",l("removed"));return True
-        custom=self.office_settings["services"].get(text)
+        custom=self.office_settings["services"].get(service_name)
         if custom and screen=="extra":
             await self.delete_ui_message(user,message.get("message_id"))
             if not await self.subscription_allowed(user):return True

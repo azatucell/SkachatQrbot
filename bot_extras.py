@@ -106,7 +106,23 @@ class Progress:
         self.current_stage = "working"
 
     def render(self, stage, percent):
-        return f"{max(0,min(100,int(percent or 0)))}%"
+        lang=self.bot.language(self.user)
+        labels=EXTRA[lang]
+        if stage=="complete":
+            label={"kaa":"✅ Tayar","uz":"✅ Tayyor","ru":"✅ Готово"}[lang]
+        elif stage in {"download","telegram_fetch","instagram_transfer","platform_download"} or stage=="working" and self.service in {"download","telegram_file"}:
+            label="⬇️ "+labels["download"]
+        elif stage=="upload":
+            label="📤 "+labels["upload"]
+        elif stage=="convert":
+            label="⚙️ "+labels["convert"]
+        elif stage in {"recognize","recognition"}:
+            label="🎵 "+labels["recognize"]
+        elif stage=="queued":
+            label=labels["queued"]
+        else:
+            label="⏳ "+labels["working"]
+        return f"{label} — {max(0,min(100,int(percent or 0)))}%"
 
     def markup(self):
         return {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel:"+self.token}]]}
@@ -117,6 +133,7 @@ class Progress:
         result = await self.bot.tell(self.user, self.render(self.current_stage, 0), markup=self.markup())
         if isinstance(result, dict):
             self.message_id = result.get("message_id")
+        self.stage,self.last=self.current_stage,time.monotonic()
 
     async def update(self, stage, percent=None, force=False):
         self.current_stage = stage
@@ -130,8 +147,8 @@ class Progress:
         elif percent is not None:
             self.percent=max(self.percent,min(99,max(0,int(percent))))
         now=time.monotonic()
-        if not force and (self.percent==self.shown or now-self.last<1.4):
-            return
+        if not force and self.render(stage,self.percent)==self.render(self.stage,self.shown):return
+        if not force and stage==self.stage and now-self.last<1.4:return
         self.stage,self.shown,self.last=stage,self.percent,now
         try:
             await self.bot.api("editMessageText", {"chat_id":self.user,"message_id":self.message_id,

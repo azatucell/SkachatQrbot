@@ -148,6 +148,7 @@ class Source:
     archive_message: int = 0
     kind: str = "video"
     file_type: str = ""
+    user_supplied: bool = False
 
 
 class Bot(OfficeMixin):
@@ -661,7 +662,8 @@ class Bot(OfficeMixin):
             source.archive_message = mid
             source.peer = archive
             source.message_id = mid
-            await report_progress("upload", None)
+            # One of two native Telegram operations completed; not a byte estimate.
+            await report_progress("upload", 50)
             await self.api("copyMessage", {"chat_id": user, "from_chat_id": archive, "message_id": mid})
         if not archive and user == self.admin:
             await self.tell(user, UI[self.language(user)]["archive_missing"])
@@ -833,7 +835,8 @@ class Bot(OfficeMixin):
             return
         token=uuid.uuid4().hex[:12]
         if len(self.song_choices)>=1000:self.song_choices.pop(next(iter(self.song_choices)))
-        self.song_choices[user]=(token,now+900,items)
+        source=self.last.get(user)
+        self.song_choices[user]=(token,now+900,items,source.stamp if source and source.user_supplied else None)
         l=lambda key:self.office_label(user,key)
         lines=[l("song_title")]
         for i,item in enumerate(items,1):
@@ -842,8 +845,12 @@ class Bot(OfficeMixin):
                 line+=f' ({l("song_related")}'+(f' · {item["album"]}' if item["album"] else "")+")"
             lines.append(line)
         lines.append(l("song_select"))
-        await self.tell(user,"\n\n".join(lines),markup={"inline_keyboard":[[
-            {"text":str(i+1),"callback_data":f"song:{token}:{i}"} for i in range(len(items))]]})
+        await self.tell(user,"\n\n".join(lines),markup={"inline_keyboard":self.rows_of_three([
+            {"text":str(i+1),"callback_data":f"song:{token}:{i}"} for i in range(len(items))])})
+
+    def uploaded_song_source(self,user,entry):
+        source=self.last.get(user)
+        return bool(source and source.user_supplied and len(entry)>3 and entry[3]==source.stamp and source.kind in {"video","audio"})
 
     async def select_song(self,user,data):
         parts=data.split(":")
@@ -856,9 +863,29 @@ class Bot(OfficeMixin):
         item=entry[2][index]
         text=f'🎵 {item["title"]}\n{item["artist"]}'
         if item["album"]:text+="\n"+item["album"]
+        l=lambda k:self.office_label(user,k)
         url=item["url"]
-        await self.tell(user,text if url else text+"\n\n"+self.office_label(user,"song_no_link"),
-                        markup={"inline_keyboard":[[{"text":self.office_label(user,"song_listen"),"url":url}]]} if url else None)
+        rows=[]
+        if url:rows.append([{"text":l("song_listen"),"url":url}])
+        else:text+="\n\n"+l("song_no_link")
+        uploaded=self.uploaded_song_source(user,entry)
+        if uploaded:
+            text+="\n\n"+l("song_audio_help")
+            rows.append([{"text":l("song_audio"),"callback_data":"song_audio:"+entry[0]}])
+        elif url:text+="\n\n"+l("song_link_help")
+        await self.tell(user,text,markup={"inline_keyboard":rows} if rows else None)
+        # Auto-extract only from the file this user provided, and only when
+        # the selected actual recognition is the sole recognized track.
+        recognized=sum(x["origin"]=="recognized" for x in entry[2])
+        if uploaded and item["origin"]=="recognized" and recognized==1 and user not in self.active_downloads:
+            await self.start_job(user,lambda work:self.transform(user,work,"audio"),"audio")
+
+    async def select_uploaded_song_audio(self,user,token):
+        entry=self.song_choices.get(user)
+        if not entry or entry[0]!=token or entry[1]<=time.monotonic() or not self.uploaded_song_source(user,entry):
+            await self.tell(user,self.office_label(user,"song_audio_stale"))
+            return
+        await self.start_job(user,lambda work:self.transform(user,work,"audio"),"audio")
 
     async def record_error(self, user: int, service: str, exc: BaseException, request: str = "") -> None:
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
@@ -970,6 +997,8 @@ class Bot(OfficeMixin):
     async def accept_attachment(self, user: int, message: dict, source: Source, work: Path) -> None:
         if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post"):
             raise MediaError("Protected file.", "protected")
+        source.user_supplied=True
+        await report_progress("telegram_fetch",None)
         if self.archive_ready:
             archive = self.archive
             copied = await self.api("copyMessage", {"chat_id": archive, "from_chat_id": user,
@@ -977,6 +1006,7 @@ class Bot(OfficeMixin):
             source.archive_message = int(copied["message_id"])
             source.peer = archive
             source.message_id = source.archive_message
+            await report_progress("upload",50)
             await self.api("copyMessage", {"chat_id": user, "from_chat_id": archive,
                                            "message_id": source.archive_message})
         else:
@@ -1002,6 +1032,10 @@ class Bot(OfficeMixin):
             chat=(callback.get("message") or {}).get("chat") or {}
             if chat.get("type")=="private" and chat.get("id")==user:
                 await self.confirm_archive_channel(user,data.split(":",1)[1])
+        elif data.startswith("song_audio:"):
+            chat=(callback.get("message") or {}).get("chat") or {}
+            if chat.get("type")=="private" and chat.get("id")==user:
+                await self.select_uploaded_song_audio(user,data.split(":",1)[1])
         elif data.startswith("song:"):
             chat=(callback.get("message") or {}).get("chat") or {}
             if chat and (chat.get("type") != "private" or chat.get("id") != user):

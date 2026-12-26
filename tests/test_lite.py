@@ -393,7 +393,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 await bot.handle({"message":{"chat":{"id":9,"type":"private"},"message_id":12,"text":text}})
             await press("/start")
             self.assertEqual(bot.office_screens[9],"language")
-            self.assertEqual(len(bot.office_keyboard(9,"language")["keyboard"]),3)
+            self.assertEqual(len(bot.office_keyboard(9,"language")["keyboard"][0]),3)
             await press("O‘zbekcha")
             self.assertEqual(Bot(None).language(9),"uz")
             for cmd in ("/language","/goal","/signalstats","/debug","/admin","Русский","🌐 Til"):
@@ -403,7 +403,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle_callback({"id":"x","from":{"id":9},"data":"lang:ru"})
             self.assertEqual(Bot(None).language(9),"uz")
             self.assertEqual([[b["text"] for b in row] for row in bot.office_keyboard(9,"main")["keyboard"]],
-              [["Save","Qo‘shimcha xizmatlar","Yordam"],["Admin panel"]])
+              [["📥 Save","🧩 Qo‘shimcha xizmatlar","💬 Yordam"],["⚙️ Admin panel"]])
             await press("Save")
             self.assertEqual(bot.office_screens[9],"save")
             keys=[b["text"] for row in bot.office_keyboard(9,"save")["keyboard"] for b in row]
@@ -419,6 +419,60 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bot.office_screens[9],"extra")
             self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.t(9,"menu")}]])
 
+    async def test_native_large_video_archive_transfer_and_progress(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10099999999",
+        },clear=True):
+            bot=Bot(None);bot.archive_ready=True
+            original=1536*MIB
+            bot.api=AsyncMock(side_effect=[{"type":"channel"},{"status":"member"},
+                {"message_id":81,"video":{"file_id":"giant","file_size":original}},{"message_id":82}])
+            bot.get_bot_file=AsyncMock();bot.send_file=AsyncMock()
+            with patch("main.report_progress",new=AsyncMock()) as progress:
+                await bot.telegram_link(22,-100123456789,7,Path(folder))
+                progress.assert_any_await("upload",50)
+            self.assertEqual(bot.last[22].file_size,original)
+            self.assertEqual(bot.last[22].archive_message,81)
+            self.assertIsNone(bot.last[22].path)
+            bot.get_bot_file.assert_not_awaited();bot.send_file.assert_not_awaited()
+            self.assertEqual(list(bot.cache.iterdir()),[])
+            self.assertEqual(bot.api.await_args.args[1],{"chat_id":22,"from_chat_id":bot.archive,"message_id":81})
+
+    async def test_song_selection_only_extracts_user_supplied_media(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":35});bot.start_job=AsyncMock()
+            matches=[{"title":"Example","artist":"Test","url":"https://www.shazam.com/song/1"}]
+            bot.last[9]=Source(time.time(),file_id="user-file",user_supplied=True)
+            await bot.show_song_choices(9,matches)
+            token=bot.song_choices[9][0]
+            await bot.select_song(9,"song:"+token+":0")
+            bot.start_job.assert_awaited_once()
+            self.assertEqual(bot.start_job.await_args.args[2],"audio")
+            self.assertIn(bot.office_label(9,"song_audio_help"),bot.api.await_args.args[1]["text"])
+            bot.start_job.reset_mock()
+            bot.last[9]=Source(time.time()+1,file_id="different",user_supplied=True)
+            await bot.select_uploaded_song_audio(9,token)
+            bot.start_job.assert_not_awaited()
+            bot.last[9]=Source(time.time(),file_id="external")
+            await bot.show_song_choices(9,matches)
+            await bot.select_song(9,"song:"+bot.song_choices[9][0]+":0")
+            bot.start_job.assert_not_awaited()
+
+    async def test_all_keyboards_emoji_and_three_columns(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.languages["9"]="uz"
+            bot.last[9]=Source(time.time(),file_id="sample")
+            bot.office_settings["services"]={"Audio test":"audio","Round test":"note","Save test":"save","Link test":"https://example.test/"}
+            for screen in ("main","save","extra","result","language","admin","archive","subscription","services","remove_service","subscribe","support"):
+                rows=bot.office_keyboard(9,screen)["keyboard"]
+                self.assertTrue(all(1<=len(row)<=3 for row in rows),screen)
+                self.assertTrue(all(not button["text"][0].isalnum() for row in rows for button in row),screen)
+            self.assertEqual([len(row) for row in bot.office_keyboard(9,"result")["keyboard"]],[3,1])
+
     async def test_numbered_song_selection_is_private(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
@@ -427,8 +481,9 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             matches=[{"title":f"Test {i}","artist":"Test Artist","url":f"https://www.shazam.com/song/{i}"} for i in range(6)]
             await bot.show_song_choices(9,matches)
             markup=bot.api.await_args.args[1]["reply_markup"]["inline_keyboard"]
-            self.assertEqual([x["text"] for x in markup[0]],list("12345"))
-            data=markup[0][4]["callback_data"]
+            self.assertEqual([x["text"] for row in markup for x in row],list("12345"))
+            self.assertEqual([len(row) for row in markup],[3,2])
+            data=markup[1][1]["callback_data"]
             bot.api.reset_mock()
             await bot.handle_callback({"id":"x","from":{"id":8},"data":data})
             self.assertEqual(bot.api.await_count,1)
@@ -459,7 +514,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot=Bot(None)
             ordinary=[b["text"] for row in bot.office_keyboard(8,"main")["keyboard"] for b in row]
             admin=[b["text"] for row in bot.office_keyboard(9,"main")["keyboard"] for b in row]
-            self.assertEqual(ordinary,["Save","Qosımsha xızmetler","Járdem"])
+            self.assertEqual(ordinary,["📥 Save","🧩 Qosımsha xızmetler","💬 Járdem"])
             self.assertEqual(len(bot.office_keyboard(9,"main")["keyboard"]),2)
             self.assertNotIn(bot.office_label(8,"admin"),ordinary)
             self.assertIn(bot.office_label(9,"admin"),admin)
@@ -539,13 +594,13 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             progress=Progress(bot,8,"download")
             await progress.open()
             await progress.update("download",43,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"43%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"⬇️ Júklenip atır — 43%")
             await progress.update("convert",2,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"43%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"⚙️ Qayta islenip atır — 43%")
             await progress.update("download",100,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"99%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"⬇️ Júklenip atır — 99%")
             await progress.update("complete",100,force=True)
-            self.assertEqual(bot.api.await_args.args[1]["text"],"100%")
+            self.assertEqual(bot.api.await_args.args[1]["text"],"✅ Tayar — 100%")
             await progress.close()
             self.assertIsNone(progress.message_id)
 
