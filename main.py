@@ -34,6 +34,7 @@ LANG = {
         "busy": "⏳ Bot házir bir media menen isleydi. Birazdan qayta urınıń.",
         "working": "⏳ Media tayarlanıp atır...",
         "done": "✅ Tayar!",
+        "received": "✅ Fayl qabıl etildi. Tómendegi audio, video xabar yamasa qosıqtı tanıw túymesin basıń.",
         "last": "Aldın video yamasa audio jiberiń, yamasa siltemeden media júkleń.",
         "cancel": "❌ Biykar etildi.",
         "none": "Házir aktiv júklew joq.",
@@ -47,6 +48,7 @@ LANG = {
         "busy": "⏳ Bot hozir bitta media bilan ishlayapti. Birozdan keyin qayta urinib ko‘ring.",
         "working": "⏳ Media tayyorlanmoqda...",
         "done": "✅ Tayyor!",
+        "received": "✅ Fayl qabul qilindi. Quyidan audio olish, video xabar yoki qo‘shiqni tanish tugmasini bosing.",
         "last": "Avval video yoki audio yuboring yoki havoladan media yuklang.",
         "cancel": "❌ Bekor qilindi.",
         "none": "Faol yuklash yo‘q.",
@@ -60,6 +62,7 @@ LANG = {
         "busy": "⏳ Бот обрабатывает один файл. Попробуйте немного позже.",
         "working": "⏳ Обрабатываю медиа...",
         "done": "✅ Готово!",
+        "received": "✅ Файл принят. Выберите аудио, видеосообщение или распознавание песни.",
         "last": "Сначала отправьте видео/аудио или загрузите медиа по ссылке.",
         "cancel": "❌ Отменено.",
         "none": "Нет активных загрузок.",
@@ -295,7 +298,7 @@ class Bot:
 
     def user_client(self):
         if not (self.api_id and self.api_hash and self.session_string):
-            raise MediaError("Telegram kanalınan alıw ushın API_ID, API_HASH, SESSION_STRING kerek.")
+            raise MediaError("Bot bu Telegram kanalidagi postga kira olmadi. Ruxsatli postni botga forward qiling yoki faylni yuboring.", "telegram_access")
         from pyrogram import Client
         return Client("skachatqr_lite", api_id=self.api_id, api_hash=self.api_hash,
                       session_string=self.session_string, in_memory=True, no_updates=True,
@@ -344,7 +347,17 @@ class Bot:
         if isinstance(peer, int) and user not in self.private_users:
             raise MediaError("Jeke kanal siltemesi tek admin/ruxsatlı adamlar ushın.")
         try:
-            await self.api("copyMessage", {"chat_id": user, "from_chat_id": peer, "message_id": msg_id})
+            # forwardMessage returns the media file_id (copyMessage returns only
+            # a message ID). Keep attribution and enable subsequent conversion.
+            forwarded = await self.api("forwardMessage", {"chat_id": user, "from_chat_id": peer, "message_id": msg_id})
+            for field in ("video", "audio", "document", "animation", "voice", "video_note"):
+                attachment = forwarded.get(field) or {}
+                if attachment.get("file_id"):
+                    self.remember(user, Source(time.monotonic(), file_id=attachment["file_id"],
+                                               file_size=int(attachment.get("file_size") or 0),
+                                               filename=attachment.get("file_name") or "input.bin",
+                                               peer=peer, message_id=msg_id))
+                    return
             self.remember(user, Source(time.monotonic(), peer=peer, message_id=msg_id))
             return
         except TelegramError as exc:
@@ -367,7 +380,10 @@ class Bot:
         if source.path:
             return checked_file(source.path, self.max_bytes)
         if source.file_id:
-            return await self.get_bot_file(source, work)
+            if source.file_size <= min(self.max_bytes, 20 * MIB) or source.peer is None:
+                return await self.get_bot_file(source, work)
+            if not (self.api_id and self.api_hash and self.session_string):
+                raise MediaError("Telegram bu faylni qayta ishlash uchun 20 MB dan kichik fayl talab qiladi.", "size")
         if source.peer is not None:
             path = await self.read_tg(user, source.peer, source.message_id, work)
             if path:
@@ -419,7 +435,16 @@ class Bot:
         except asyncio.CancelledError:
             await self.tell(user, self.t(user, "cancel"), keyboard=True)
         except MediaError as exc:
+            LOG.warning("Media job rejected: %s", exc.code)
             await self.tell(user, f"⚠️ {exc}", keyboard=True)
+        except TelegramError as exc:
+            LOG.warning("Media Telegram API failure: %d", exc.code)
+            if exc.code == 413 or "file is too big" in exc.detail.lower():
+                await self.tell(user, "⚠️ Telegram fayl hajmini qabul qilmadi. Kichikroq fayl yuboring.", keyboard=True)
+            elif exc.code in {400, 403}:
+                await self.tell(user, "⚠️ Telegram faylni yuborish yoki olishga ruxsat bermadi. Faylni bevosita yuborib ko‘ring.", keyboard=True)
+            else:
+                await self.tell(user, self.t(user, "error"), keyboard=True)
         except asyncio.TimeoutError:
             await self.tell(user, "⚠️ Waqıt tamamlandı / Vaqt tugadi.", keyboard=True)
         except Exception as exc:
@@ -442,7 +467,7 @@ class Bot:
         if chat.get("type") != "private":
             return
         user = int(chat["id"])
-        text = str(message.get("text") or "")
+        text = str(message.get("text") or message.get("caption") or "")
         command, _, suffix = text.strip().partition(" ")
         command = command.split("@")[0].lower()
         self.purge_cache()
@@ -481,7 +506,7 @@ class Bot:
                 self.remember(user, Source(time.monotonic(), file_id=attachment["file_id"],
                                            file_size=int(attachment.get("file_size") or 0),
                                            filename=attachment.get("file_name") or ("input" + extension)))
-                await self.tell(user, self.t(user, "done"), keyboard=True)
+                await self.tell(user, self.t(user, "received"), keyboard=True)
                 return
         for kind, index in [("audio", 0), ("note", 1), ("recognize", 2)]:
             if command == "/" + kind or any(text == labels[index] for labels in BUTTONS.values()):
@@ -499,7 +524,11 @@ class Bot:
 
     async def poll(self) -> None:
         identity = await self.api("getMe")
-        LOG.info("Bot started: @%s; one job, %d MB / %dp", identity.get("username"), self.max_bytes // MIB, self.height)
+        from media import node_runtime
+        import importlib.util
+        LOG.info("Bot started: @%s; one job, %d MB / %dp; JS=%s; recognition=%s; Telegram session=%s", identity.get("username"),
+                 self.max_bytes // MIB, self.height, bool(node_runtime()),
+                 importlib.util.find_spec("shazamio") is not None, bool(self.api_id and self.api_hash and self.session_string))
         await self.api("deleteWebhook", {"drop_pending_updates": False})
         await self.api("setMyCommands", {"commands": [
             {"command": "start", "description": "SkachatQr Lite"},

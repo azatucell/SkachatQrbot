@@ -33,10 +33,10 @@ Bot-Hosting.net kabi kichik RAM'li Python hosting uchun Telegram media bot. Qayt
 ## Media xizmatlari
 
 - Instagram, TikTok, YouTube, Facebook, Vimeo, Dailymotion, Reddit, X va SoundCloud'ning ochiq hamda yuklashga ruxsatli havolalari. Saytning o'z cheklovlari, hosting IP bloklari va talab etilgan JS runtime tufayli ayrim havolalar ishlamasligi mumkin.
-- Telegram ochiq va ruxsatli xususiy kanal postlari. Avval bot server-side copy qilishga urinadi. Fallback uchun mavjud API_ID/API_HASH/SESSION_STRING kerak. Xususiy kanal havolalari admin yoki ALLOWED_TELEGRAM_USERS uchun.
+- Telegram ochiq va ruxsatli xususiy kanal postlari. Avval bot server-side forward qilishga urinadi (manba saqlanadi va qayta ishlash uchun media file_id olinadi). Fallback uchun mavjud API_ID/API_HASH/SESSION_STRING kerak. Xususiy kanal havolalari admin yoki ALLOWED_TELEGRAM_USERS uchun.
 - Audio (MP3): video yuborib, Audio olish tugmasini bosing; `/audio https://...` ham mumkin.
 - Video xabar: oxirgi videoning 60 soniyasigacha Telegram dumaloq video. 
-- Qo'shiqni tanish: ixtiyoriy. Paketlarni `python -m pip install --no-cache-dir -r requirements-recognition.txt` bilan o'rnating va botni qayta ishga tushiring. Bu xizmat alohida child processda ishlaydi.
+- Qo'shiqni tanish: standart requirements ichiga kiritilgan. Bu xizmat alohida child processda ishlaydi.
 - Uch til: Qaraqalpaq, O'zbek, Русский.
 - /cancel, /status (admin), /language. Video yoki audioni qayta ishlash uchun oxirgi fayl vaqtinchalik (standart 30 daqiqa) saqlanadi.
 
@@ -46,7 +46,7 @@ Bitta bot jarayoni, **bitta global yuklash yoki konvertatsiya**. yt-dlp va FFmpe
 
 Bot API qabul qilingan fayllarni qayta yuklab olishda 20 MB limitiga ega. Kattaroq Telegram postlari bot orqali bevosita yoki arxiv orqali server-side nusxalanishi mumkin; bunday katta faylni konvertatsiya qilish cheklangan. Private post himoyasi va ruxsatlar chetlab o'tilmaydi. Ixtiyoriy media domenlarini qo'shishda hosting darajasida outbound private-network blokirovkasidan ham foydalaning.
 
-FFmpeg tizimda bo'lmasa imageio-ffmpeg wheel ichidagi binary ishlatiladi. yt-dlp ayrim YouTube havolalari uchun hostingda Node.js/Deno kabi JS runtime mavjudligini talab qilishi mumkin. Bu versiya qimmat npm/PO-provider kompilyatsiyasini avtomatik boshlamaydi.
+FFmpeg tizimda bo'lmasa imageio-ffmpeg wheel ichidagi binary ishlatiladi. Standart requirements ichida Node.js binary wheel va yt-dlp EJS mavjud; npm kompilyatsiyasi kerak emas. YouTube va boshqa saytlar server IP manzilini bloklashi yoki akkauntga kirishni so'rashi mumkin: bunday holatda bot aniq sababni ko'rsatadi va ruxsatli original faylni yuborishni tavsiya qiladi. Katta videolar uchun 360p/240p/144p sifatlariga avtomatik pasaytirish sinab ko'riladi.
 
 ## Tekshirish
 

@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 from main import Bot, Source, ConfigurationError, load_configuration
 from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
-    parse_telegram, run_bounded, validate_web_url,
+    parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
 )
 
 
@@ -51,6 +51,19 @@ class URLTests(unittest.TestCase):
     def test_format_cap(self):
         self.assertIn("height<=480", direct_format(480))
         self.assertNotIn("height<=720", direct_format(480))
+
+    def test_worker_error_classification(self):
+        self.assertEqual(classify_worker_error("Sign in to confirm you’re not a bot", True).code, "platform_auth")
+        self.assertEqual(classify_worker_error("HTTP Error 429: Too Many Requests", True).code, "platform_block")
+        self.assertEqual(classify_worker_error("Requested format is not available", True).code, "format")
+        err = classify_worker_error("private video https://example.test/secret", True)
+        self.assertEqual(err.code, "unavailable")
+        self.assertNotIn("secret", str(err))
+
+    def test_format_size_cap(self):
+        selector = direct_format(480, 12345)
+        self.assertIn("filesize<=?12345", selector)
+        self.assertIn("[vcodec!=?none][acodec!=?none]", selector)
 
     def test_size_limit(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -97,6 +110,38 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(MediaError):
                 await bot.telegram_link(2, -100123456789, 1, Path(folder))
             bot.api.assert_not_awaited()
+
+    async def test_telegram_forward_keeps_source(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN": "12345:fake", "SKACHATQR_DATA_DIR": folder,
+        }, clear=True):
+            bot = Bot(None)
+            bot.api = AsyncMock(return_value={"video": {"file_id": "example", "file_size": 123}})
+            await bot.telegram_link(2, "@publictest", 1, Path(folder))
+            bot.api.assert_awaited_once_with("forwardMessage", {"chat_id": 2, "from_chat_id": "@publictest", "message_id": 1})
+            self.assertEqual(bot.last[2].file_id, "example")
+
+    async def test_download_retry_lower_quality(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            calls = []
+            async def worker(args, target, limit, timeout):
+                calls.append(args)
+                if len(calls) == 1:
+                    raise MediaError("too big", "size")
+                (target / "media.mp4").write_bytes(b"test-media")
+            with patch("media.validate_web_url", new=AsyncMock()), patch("media.run_bounded", side_effect=worker), patch("media.ffmpeg_merge_args", return_value=[]):
+                result = await download_web("https://youtube.com/test", work, max_bytes=MIB, height=480, seconds=60, timeout=30, allowed=DEFAULT_DOMAINS)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("height<=360", calls[1][calls[1].index("--format") + 1])
+            self.assertEqual(result.read_bytes(), b"test-media")
+
+    async def test_platform_block_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("media.validate_web_url", new=AsyncMock()), patch("media.run_bounded", new=AsyncMock(side_effect=MediaError("blocked", "platform_auth"))) as worker, patch("media.ffmpeg_merge_args", return_value=[]):
+                with self.assertRaises(MediaError):
+                    await download_web("https://youtube.com/test", Path(folder), max_bytes=MIB, height=480, seconds=60, timeout=30, allowed=DEFAULT_DOMAINS)
+                self.assertEqual(worker.await_count, 1)
 
     async def test_process_limit(self):
         import sys

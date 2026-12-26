@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import importlib.metadata
+import logging
 import os
 import re
 import shutil
@@ -22,8 +24,52 @@ VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 AUDIO_EXT = {".mp3", ".m4a", ".ogg", ".opus", ".aac", ".wav", ".flac"}
 
 
+LOG = logging.getLogger("skachatqr.media")
+
+
 class MediaError(Exception):
-    pass
+    def __init__(self, message: str, code: str = "media_error"):
+        super().__init__(message)
+        self.code = code
+
+
+def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
+    # Classify only; never expose arbitrary subprocess text, URLs, or credentials.
+    value = stderr.lower()
+    if not downloader:
+        return MediaError("Media faylini qayta ishlab bo‘lmadi. Fayl formati yoki audio/video yo‘lakchasini tekshiring.", "conversion")
+    if any(x in value for x in ("sign in to confirm", "not a bot", "login required", "log in", "login to", "authentication required", "cookies are required", "requires authentication")):
+        return MediaError("Sayt ushbu serverdan kirishni cheklayapti yoki hisobga kirishni talab qilmoqda. Ruxsatli faylni bevosita botga yuboring.", "platform_auth")
+    if any(x in value for x in ("http error 429", "too many requests", "rate limit", "http error 403", "access denied", "forbidden")):
+        return MediaError("Sayt serverga vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring yoki ruxsatli media faylini yuboring.", "platform_block")
+    if any(x in value for x in ("requested format is not available", "no video formats", "no suitable format")):
+        return MediaError("Bu sifat mavjud emas. Pastroq sifat sinab ko‘riladi.", "format")
+    if any(x in value for x in ("private video", "video is unavailable", "has been removed", "unsupported url", "not found", "copyright", "protected content")):
+        return MediaError("Media mavjud emas, yopiq yoki yuklashga ruxsat berilmagan. Ochiq ruxsatli havolani tekshiring.", "unavailable")
+    if any(x in value for x in ("max-filesize", "file is larger", "larger than", "file too large")):
+        return MediaError("Fayl yuklash limitidan katta.", "size")
+    if any(x in value for x in ("timed out", "timeout", "temporary failure", "unable to download", "network is unreachable", "connection reset", "connection refused")):
+        return MediaError("Sayt bilan aloqa uzildi. Birozdan keyin qayta urinib ko‘ring.", "network")
+    if any(x in value for x in ("javascript runtime", "js runtime", "challenge solving")):
+        return MediaError("Sayt media formatini aniqlash uchun JavaScript talab qildi.", "runtime")
+    return MediaError("Media tayyorlanmadi. Havola ochiq, ruxsatli va ishlaydigan ekanini tekshiring.", "extractor")
+
+
+def node_runtime() -> str | None:
+    node = shutil.which("node")
+    if node:
+        return node
+    # The Python hosting image does not ship Node. The binary-only wheel does.
+    try:
+        dist = importlib.metadata.distribution("nodejs-wheel-binaries")
+        for entry in dist.files or ():
+            if entry.name in {"node", "node.exe"}:
+                candidate = Path(dist.locate_file(entry)).resolve()
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    return None
 
 
 def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -138,12 +184,17 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int) -> 
                 except asyncio.TimeoutError:
                     pass
                 if directory_size(work) > limit:
-                    raise MediaError("Fayl juda katta / Fayl júdá úlken.")
+                    raise MediaError("Fayl juda katta / Fayl júdá úlken.", "size")
                 if asyncio.get_running_loop().time() - began > timeout:
-                    raise MediaError("Yuklash vaqti tugadi / Waqıt tamamlandı.")
+                    raise MediaError("Yuklash vaqti tugadi / Waqıt tamamlandı.", "timeout")
             if proc.returncode:
-                # Do not expose URLs/tokens, subprocess output or internal host paths to users.
-                raise MediaError("Media tayyorlanmadi. Havola ochiq va ishlaydigan ekanini tekshiring.")
+                log.flush()
+                with error_log.open("rb") as recorded:
+                    recorded.seek(max(0, error_log.stat().st_size - 16384))
+                    stderr = recorded.read().decode("utf-8", errors="replace")
+                error = classify_worker_error(stderr, "yt_dlp" in args[:4])
+                LOG.warning("Worker failed: %s (exit %s)", error.code, proc.returncode)
+                raise error
         finally:
             if not waiter.done():
                 await stop_process(proc)
@@ -153,16 +204,22 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int) -> 
 
 def checked_file(path: Path, max_bytes: int) -> Path:
     if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= max_bytes:
-        raise MediaError("Fayl tabılmadı yamasa shekten úlken / Fayl mavjud emas yoki katta.")
+        if path.is_file() and not path.is_symlink() and path.stat().st_size > max_bytes:
+            raise MediaError("Fayl juda katta / Fayl júdá úlken.", "size")
+        raise MediaError("Fayl tabılmadı / Fayl topilmadi.", "missing")
     return path
 
 
-def direct_format(height: int) -> str:
-    # Prefer one progressive H.264 MP4 stream; only merge if necessary.
+def direct_format(height: int, max_bytes: int | None = None) -> str:
+    # Prefer compatible progressive streams with both audio and video; never
+    # accidentally return only audio for a video request.
+    cap = f"[filesize<=?{max_bytes}][filesize_approx<=?{max_bytes}]" if max_bytes else ""
+    restriction = f"[height<={height}]{cap}"
     return (
-        f"best[height<={height}][ext=mp4][vcodec^=avc1][acodec!=none]/"
-        f"bestvideo[height<={height}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-        f"best[height<={height}]/bestvideo[height<={height}]+bestaudio/best[height<=?{height}]/bestaudio"
+        f"best{restriction}[ext=mp4][vcodec^=avc1][acodec!=none]/"
+        f"bestvideo{restriction}[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]{cap}/"
+        f"best{restriction}/bestvideo{restriction}+bestaudio{cap}/"
+        f"best[height<=?{height}]{cap}[vcodec!=?none][acodec!=?none]"
     )
 
 
@@ -180,28 +237,50 @@ def ffmpeg_merge_args(work: Path) -> list[str]:
 async def download_web(url: str, work: Path, *, max_bytes: int, height: int, seconds: int,
                        timeout: int, allowed: tuple[str, ...], audio: bool = False) -> Path:
     await validate_web_url(url, allowed)
-    selector = "bestaudio[ext=m4a]/bestaudio/best" if audio else direct_format(height)
-    cmd = [
-        sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
-        "--no-cache-dir", "--no-progress", "--no-warnings", "--quiet",
-        "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
-        "--extractor-retries", "1", "--concurrent-fragments", "1",
-        "--max-filesize", str(max_bytes),
-        "--match-filter", f"!is_live & duration <=? {seconds}",
-        "--format", selector, "--output", str(work / "media.%(ext)s"),
-        "--merge-output-format", "mp4", *ffmpeg_merge_args(work),
-    ]
-    if shutil.which("node"):
-        cmd += ["--js-runtimes", "node"]
-    cmd += ["--", url]
-    await run_bounded(cmd, work, max_bytes * 3 + 8 * MIB, timeout)
-    candidates = [
-        p for p in work.glob("media.*") if p.suffix.lower() not in {".part", ".ytdl", ".json"}
-        and not p.name.endswith(".temp.mp4") and p.is_file()
-    ]
-    if len(candidates) != 1:
-        raise MediaError("To‘liq media fayli topilmadi. Boshqa havolani sinab ko‘ring.")
-    return checked_file(candidates[0], max_bytes)
+    heights = [height] if audio else list(dict.fromkeys([height, min(height, 360), min(height, 240), min(height, 144)]))
+    deadline = asyncio.get_running_loop().time() + timeout
+    node = node_runtime()
+    last_error = None
+    for index, quality in enumerate(heights):
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 1:
+            raise MediaError("Yuklash vaqti tugadi.", "timeout")
+        attempt = work / f"download-{index}"
+        attempt.mkdir()
+        selector = ("bestaudio[ext=m4a]/bestaudio/best" if audio else direct_format(quality, max_bytes))
+        cmd = [
+            sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist",
+            "--no-cache-dir", "--no-progress", "--quiet",
+            "--socket-timeout", "20", "--retries", "1", "--fragment-retries", "1",
+            "--extractor-retries", "1", "--concurrent-fragments", "1",
+            "--max-filesize", str(max_bytes),
+            "--match-filter", f"!is_live & duration <=? {seconds}",
+            "--format", selector, "--output", str(attempt / "media.%(ext)s"),
+            "--merge-output-format", "mp4", *ffmpeg_merge_args(attempt),
+        ]
+        if node:
+            cmd += ["--js-runtimes", f"node:{node}"]
+        cmd += ["--", url]
+        try:
+            await run_bounded(cmd, attempt, max_bytes * 3 + 8 * MIB, max(1, int(remaining)))
+            candidates = [
+                p for p in attempt.glob("media.*") if p.suffix.lower() not in {".part", ".ytdl", ".json"}
+                and not p.name.endswith(".temp.mp4") and p.is_file()
+            ]
+            if len(candidates) != 1:
+                raise MediaError("Media topilmadi: fayl hajmi, davomiyligi yoki sifat limiti oshgan bo‘lishi mumkin.", "size")
+            return checked_file(candidates[0], max_bytes)
+        except MediaError as exc:
+            last_error = exc
+            shutil.rmtree(attempt, ignore_errors=True)
+            # Reduce quality only for size/format failures. Never repeatedly hit
+            # a site that expressly denies access or requires authentication.
+            if exc.code not in {"size", "format"} or index == len(heights) - 1:
+                raise
+            LOG.info("Retrying media at lower quality after %s", exc.code)
+    if last_error:
+        raise last_error
+    raise MediaError("Media topilmadi.", "missing")
 
 
 async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, timeout: int) -> Path:
