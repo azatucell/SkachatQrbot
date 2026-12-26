@@ -76,3 +76,7 @@ Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga
 - yt-dlp rasmiy `curl-cffi` qo‘shimcha HTTP transporti standart dependency ichida saqlanadi. Instagramning ommaviy metadata mexanizmi uni zarur bo‘lganda o‘zi ishlatadi; shaxsiy akkaunt cookie yoki login talab qilinmaydi. Bo‘sh metadata javobi va aniq login/obuna cheklovlari alohida tasniflanadi.
 
 Instagramda muvaffaqiyatli yetkazilgan bitta post faqat o‘sha foydalanuvchiga 24 soat davomida Telegram file_id yoki arxiv xabar ID orqali qayta yuboriladi. Serverda media yoki raw URL saqlanmaydi. Anonim sessiya token va video metadatasini bermaganda bot aynan shu bosqichni ko‘rsatadi; himoya yoki akkaunt cheklovlarini chetlab o‘tmaydi.
+
+## Admin ofis va yangi menyu
+
+/start ekranida Save, qo‘shimcha xizmatlar, yordam, til va faqat ADMIN_ID uchun Admin ofis bor. Admin ofis ichida arxiv kanali, majburiy obuna, statistika va xizmat qo‘shish mavjud. Obuna tanlanmaguncha o‘chirilgan; admin bot ham administrator bo‘lgan alohida kanalni tanlaganda yoqiladi. Arxiv kanalidan obuna uchun foydalanilmaydi. Xizmatlar mavjud save/audio/note/recognize amallariga nom biriktirishi yoki HTTPS havolasini ko‘rsatishi mumkin; tasodifiy kod bajarilmaydi. Statistika yangilanishdan keyingi muvaffaqiyatli xizmat va platforma hisoblarini saqlaydi, eski ma’lum foydalanuvchilarni hisobga oladi. Faqat sozlamalar, hisoblar va Telegram file_id/xabar ID serverda saqlanadi. Yordam xabari administratorga uzatiladi, alohida matn keshiga yozilmaydi. Progress faqat foiz, 100% fayl yetkazilgach.

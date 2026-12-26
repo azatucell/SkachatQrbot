@@ -26,6 +26,7 @@ from media import (
 )
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
+from office import OfficeMixin
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("skachatqr")
@@ -43,9 +44,9 @@ UI = {
     "ru": {"archive":"📦 Выбрать канал архива","status":"⚙️ Статус бота","errors":"📋 Ошибки","help":"ℹ️ Помощь","actions":"🎛 Медиафункции","pick_ok":"✅ Канал архива подключён. Файлы хранятся в Telegram.","pick_bad":"⚠️ Выберите закрытый канал. Вы и бот должны быть администраторами; боту нужно право публикации. Защита от пересылки в архиве должна быть выключена.","env_fixed":"Архив задан в настройках сервера.","archive_missing":"ℹ️ Канал архива ещё не подключён. Файл остаётся в Telegram.","help_text":"Отправьте ссылку или файл. Дополнительные функции появятся после получения видео/аудио. Для закрытого канала нужен доступ у вас и бота."},
 }
 BUTTONS = {
-    "kaa": ("🎧 Audio alıw", "🎥 Video xabar", "🎵 Qosıqtı tanıw", "🌐 Til", "❌ Biykar etiw"),
-    "uz": ("🎧 Audio olish", "🎥 Video xabar", "🎵 Qo‘shiqni tanish", "🌐 Til", "❌ Bekor qilish"),
-    "ru": ("🎧 Извлечь аудио", "🎥 Видеосообщение", "🎵 Найти песню", "🌐 Язык", "❌ Отмена"),
+    "kaa": ("🎧 Audio ajıratıw", "🎥 Domalaq video", "🎵 Qosıqtı tanıw", "🌐 Til", "❌ Biykar etiw"),
+    "uz": ("🎧 Audio ajratish", "🎥 Dumaloq video", "🎵 Qo‘shiqni tanish", "🌐 Til", "❌ Bekor qilish"),
+    "ru": ("🎧 Извлечь аудио", "🎥 Круглое видео", "🎵 Найти песню", "🌐 Язык", "❌ Отмена"),
 }
 LANG = {
     "kaa": {
@@ -149,7 +150,7 @@ class Source:
     file_type: str = ""
 
 
-class Bot:
+class Bot(OfficeMixin):
     def __init__(self, session: aiohttp.ClientSession):
         self.session = session
         self.token = next((os.getenv(key, "").strip()
@@ -227,6 +228,7 @@ class Bot:
         for child in self.cache.glob("cached-*"):
             if child.is_file() and not child.is_symlink():
                 child.unlink(missing_ok=True)
+        self.init_office(read_json, atomic_json, BUTTONS, UI, ARCHIVE_REQUEST_ID)
 
     async def api(self, method: str, payload: dict | aiohttp.FormData | None = None,
                   *, timeout: int = 45) -> Any:
@@ -246,25 +248,13 @@ class Bot:
         return LANG[self.language(user)].get(key) or EXTRA[self.language(user)].get(key, key)
 
     def keyboard(self, user: int, *, post: bool = False, admin_menu: bool = False) -> dict:
-        a, b, c, d, _ = BUTTONS[self.language(user)]
-        ui = UI[self.language(user)]
-        source = self.last.get(user)
-        if admin_menu and self.admin and user == self.admin:
-            keyboard = [[{"text": ui["archive"], "request_chat": {
-                "request_id": ARCHIVE_REQUEST_ID, "chat_is_channel": True,
-                "chat_has_username": False, "bot_is_member": True,
-            }}], [{"text": self.t(user, "menu")}]]
-        else:
-            if post and source and source.kind in {"video", "audio"}:
-                rows = [[c], [b, a], [self.t(user, "menu")]] if source.kind == "video" else [[c], [self.t(user, "menu")]]
-            else:
-                rows = [[d]]
-            keyboard = [[{"text": label} for label in row] for row in rows]
-        return {"keyboard": keyboard, "resize_keyboard": True, "is_persistent": True}
+        return self.office_keyboard(user, "admin" if admin_menu else "result" if post else "main")
 
     async def tell(self, user: int, text: str, *, keyboard: bool = False, post: bool = False,
-                   markup: dict | None = None, admin_menu: bool = False) -> dict | None:
+                   markup: dict | None = None, admin_menu: bool = False, parse_mode: str | None = None) -> dict | None:
         payload = {"chat_id": user, "text": text[:4000], "link_preview_options": {"is_disabled": True}}
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         if markup:
             payload["reply_markup"] = markup
         elif keyboard:
@@ -276,17 +266,10 @@ class Bot:
             return None
 
     async def choose_language(self, user: int) -> None:
-        await self.tell(user, "Til / Til tańlań / Язык", markup={"inline_keyboard": [[
-            {"text": "🇺🇿 O‘zbekcha", "callback_data": "lang:uz"},
-            {"text": "Qaraqalpaqsha", "callback_data": "lang:kaa"},
-            {"text": "Русский", "callback_data": "lang:ru"}]]})
+        await self.show_screen(user, "language", greet=str(user) not in self.languages)
 
     async def welcome(self, user: int, name: str = "") -> None:
-        label = (name or "").strip()[:64]
-        text = self.t(user, "welcome")
-        if label:
-            text = self.t(user, "hello").format(name=label) + "\n\n" + text
-        await self.tell(user, text, keyboard=True)
+        await self.show_screen(user, "main", greet=True)
 
     def save_sources(self) -> None:
         data = {}
@@ -350,7 +333,7 @@ class Bot:
 
     async def check_archive(self, bot_id: int, candidate=None, *, verify_admin=False) -> bool:
         channel = candidate if candidate is not None else self.archive
-        if not channel:
+        if not channel or str(channel) == str(self.office_settings["subscription"].get("channel_id", "")):
             return False
         try:
             chat = await self.api("getChat", {"chat_id": channel})
@@ -376,20 +359,23 @@ class Bot:
             return
         ui = UI[self.language(user)]
         candidate = str(shared.get("chat_id", ""))
+        if candidate == str(self.office_settings["subscription"].get("channel_id", "")):
+            await self.show_screen(user,"archive",ui["pick_bad"])
+            return
         if self.archive_env and self.archive_env != candidate:
-            await self.tell(user, ui["env_fixed"], keyboard=True, admin_menu=True)
+            await self.show_screen(user,"archive",ui["env_fixed"])
             return
         if not candidate.startswith("-100") or not candidate[1:].isdigit():
-            await self.tell(user, ui["pick_bad"], keyboard=True, admin_menu=True)
+            await self.show_screen(user,"archive",ui["pick_bad"])
             return
         identity = await self.api("getMe")
         if not await self.check_archive(int(identity["id"]), candidate, verify_admin=True):
-            await self.tell(user, ui["pick_bad"], keyboard=True, admin_menu=True)
+            await self.show_screen(user,"archive",ui["pick_bad"])
             return
         atomic_json(self.archive_path, {"channel_id": candidate})
         self.archive = candidate
         self.archive_ready = True
-        await self.tell(user, ui["pick_ok"], keyboard=True)
+        await self.show_screen(user,"archive",ui["pick_ok"])
 
     async def publish_media(self, user: int, path: Path, work: Path) -> None:
         await report_progress("inspect", None)
@@ -780,10 +766,17 @@ class Bot:
                         await asyncio.wait_for(func(Path(name)), timeout=self.timeout + 30)
                 finally:
                     PROGRESS.reset(token)
-            if service in {"download", "telegram_file"} or (service == "audio" and request):
-                await self.tell(user, self.t(user, "done"), keyboard=True, post=bool(self.last.get(user) and self.last[user].kind in {"video", "audio"}))
+            self.track_success(user,service,request)
+            await progress.update("complete",100,force=True)
+            await asyncio.sleep(0.3)
+            await progress.close()
+            if self.last.get(user) and self.last[user].kind in {"video","audio"}:
+                await self.show_screen(user,"result")
+            else:
+                await self.show_screen(user,"main",self.t(user,"done"))
         except asyncio.CancelledError:
-            await self.tell(user, self.t(user, "cancel"), keyboard=True)
+            await progress.close()
+            await self.show_screen(user,"main",self.t(user,"cancel"))
         except Exception as exc:
             if not getattr(exc, "stage", ""):
                 try:
@@ -796,7 +789,8 @@ class Bot:
             reason = getattr(exc, "reason", "") or (f"TELEGRAM_{exc.code}" if isinstance(exc, TelegramError) else code.upper())
             exit_code = getattr(exc, "exit_code", None)
             LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
-            await self.tell(user, format_job_error(self.language(user), service, request, stage, code, reason, exit_code, getattr(exc,"public_ref","")), keyboard=True)
+            await progress.close()
+            await self.show_screen(user,"main",self.office_label(user,"apology"))
         finally:
             await progress.close()
 
@@ -807,6 +801,9 @@ class Bot:
         if len(self.active_downloads) >= 12:
             await self.tell(user, self.t(user, "queue_full"))
             return
+        if not await self.subscription_allowed(user):
+            return
+        await self.clear_screen(user)
         task = asyncio.create_task(self.run_job(user, func, service, request))
         self.active_downloads[user] = task
         def finished(done):
@@ -836,6 +833,7 @@ class Bot:
     async def handle_callback(self, callback: dict) -> None:
         user = int(callback["from"]["id"])
         data = str(callback.get("data") or "")
+        self.track_user(user)
         try:
             await self.api("answerCallbackQuery", {"callback_query_id": callback["id"]})
         except Exception:
@@ -865,81 +863,25 @@ class Bot:
         if chat.get("type") != "private":
             return
         user = int(chat["id"])
+        self.track_user(user)
         text = str(message.get("text") or message.get("caption") or "")
         command, _, suffix = text.strip().partition(" ")
         command = command.split("@")[0].lower()
         self.purge_cache()
-
+        if await self.office_handle(user,message,text,command):
+            return
         if message.get("chat_shared"):
-            await self.select_archive(user, message["chat_shared"])
-            return
-        name = (message.get("from") or {}).get("first_name", "")
-        ui = UI[self.language(user)]
-        if any(text == entry["help"] for entry in UI.values()):
-            await self.tell(user, ui["help_text"], keyboard=True)
-            return
-        if any(text == entry["actions"] for entry in UI.values()):
-            if self.last.get(user) and self.last[user].kind in {"video", "audio"}:
-                await self.tell(user, self.t(user, "received"), keyboard=True, post=True)
-            else:
-                await self.tell(user, self.t(user, "last"), keyboard=True)
-            return
-        if any(text == entry["status"] for entry in UI.values()):
-            command = "/status"
-        elif any(text == entry["errors"] for entry in UI.values()):
-            command = "/errors"
-        if command == "/start":
-            if str(user) not in self.languages:
-                await self.choose_language(user)
-            else:
-                await self.welcome(user, name)
-            return
-        if command in {"/menu", "/help"} or any(text == item["menu"] for item in EXTRA.values()):
-            await self.welcome(user, name)
-            return
-        if command in {"/kaa", "/uz", "/ru"}:
-            self.languages[str(user)] = command[1:]
-            atomic_json(self.languages_path, self.languages)
-            await self.welcome(user, name)
-            return
-        if command in {"/language", "/lang"} or any(text == labels[3] for labels in BUTTONS.values()):
-            await self.choose_language(user)
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.select_archive(user,message["chat_shared"])
             return
         if command == "/cancel" or any(text == labels[4] for labels in BUTTONS.values()):
+            await self.delete_ui_message(user,message.get("message_id"))
             task = self.active_downloads.get(user)
             if task and not task.done():
                 task.cancel()
             else:
-                await self.tell(user, self.t(user, "none"))
+                await self.show_screen(user,"main",self.t(user,"none"))
             return
-        if command in {"/admin", "/status", "/errors"}:
-            if self.admin and user == self.admin:
-                if command == "/admin":
-                    identity = await self.api("getMe")
-                    self.archive_ready = await self.check_archive(int(identity["id"]))
-                    status = {"kaa":"Arxiv","uz":"Arxiv","ru":"Архив"}[self.language(user)]
-                    await self.tell(user, f"{status}: {chr(9989) if self.archive_ready else chr(9888)}", keyboard=True, admin_menu=True)
-                elif command == "/errors":
-                    if not self.errors:
-                        await self.tell(user, {"kaa":"✅ Qátelik joq.","uz":"✅ Xatolik yo‘q.","ru":"✅ Ошибок нет."}[self.language(user)], keyboard=True)
-                    for item in sorted(self.errors.values(), key=lambda e:e.get("time", 0), reverse=True)[:5]:
-                        await self.tell(user, self.error_summary(item))
-                else:
-                    identity = await self.api("getMe")
-                    self.archive_ready = await self.check_archive(int(identity["id"]))
-                    session_ok = False
-                    if self.api_id and self.api_hash and self.session_string:
-                        try:
-                            async def check_session():
-                                async with self.user_client() as client:
-                                    return bool(await client.get_me())
-                            session_ok = await asyncio.wait_for(check_session(), timeout=15)
-                        except Exception:
-                            pass
-                    await self.tell(user, f"SkachatQr\nTelegram API: OK\nArchive: {self.archive_ready}\nUser session ready: {session_ok}\nJobs: {len(self.active_downloads)} (1 active at once)\nMax: {self.max_bytes//MIB} MB\nResolution: {self.height}p")
-            return
-
-        # Do not replace a source while the owner's conversion is reading from it.
         if user in self.active_downloads:
             await self.tell(user, self.t(user, "busy"))
             return
@@ -947,23 +889,37 @@ class Bot:
         if source.file_id:
             attachment = next((message[field] for field in ("video", "audio", "video_note", "voice", "animation", "document", "sticker") if message.get(field)), {})
             if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post") or message.get("ttl_seconds") or attachment.get("ttl_seconds"):
-                await self.tell(user, error_text(self.language(user), "protected"))
+                await self.record_error(user,"telegram_file",MediaError("Protected media","protected"))
+                await self.show_screen(user,"main",self.office_label(user,"apology"))
                 return
-            await self.start_job(user, lambda work: self.accept_attachment(user, message, source, work), "telegram_file")
+            pending=self.pending_tool.pop(user,None)
+            async def file_job(work):
+                await self.accept_attachment(user,message,source,work)
+                if pending:await self.transform(user,work,pending)
+            await self.start_job(user,file_job,"telegram_file")
             return
+        old_labels={"audio":{"🎧 Audio alıw","🎧 Audio olish"},"note":{"🎥 Video xabar","🎥 Видеосообщение"},"recognize":set()}
         for kind, index in [("audio", 0), ("note", 1), ("recognize", 2)]:
-            if command == "/" + kind or any(text == labels[index] for labels in BUTTONS.values()):
+            if command == "/" + kind or text in old_labels[kind] or any(text == labels[index] for labels in BUTTONS.values()):
+                await self.delete_ui_message(user,message.get("message_id"))
                 url = extract_url(suffix) if kind == "audio" else None
                 if url:
                     await self.start_job(user, lambda work: self.handle_link(user, url, work, audio=True), "audio", request_host(url))
+                elif not self.last.get(user) or self.last[user].kind not in {"video","audio"}:
+                    self.pending_tool[user]=kind
+                    await self.show_screen(user,"waiting",self.office_label(user,"no_source"))
                 else:
                     await self.start_job(user, lambda work, k=kind: self.transform(user, work, k), kind)
                 return
         url = extract_url(text)
         if url:
-            await self.start_job(user, lambda work: self.handle_link(user, url, work), "download", request_host(url))
+            pending=self.pending_tool.pop(user,None)
+            async def link_job(work):
+                await self.handle_link(user,url,work)
+                if pending:await self.transform(user,work,pending)
+            await self.start_job(user,link_job,"download",request_host(url))
         elif text:
-            await self.tell(user, self.t(user, "welcome"), keyboard=True)
+            await self.show_screen(user,"main")
 
     async def poll(self) -> None:
         identity = await self.api("getMe")
@@ -998,6 +954,15 @@ class Bot:
                             await self.handle(update)
                         except Exception as exc:
                             LOG.warning("Update failed: %s", type(exc).__name__)
+                            try:
+                                message=update.get("message") or {}
+                                chat=message.get("chat") or {}
+                                if chat.get("type")=="private":
+                                    user=int(chat["id"])
+                                    await self.record_error(user,"handler",exc)
+                                    await self.show_screen(user,"main",self.office_label(user,"apology"))
+                            except Exception:
+                                LOG.warning("Handler diagnostic unavailable")
                 except TelegramError as exc:
                     LOG.warning("Polling Telegram API status %d (409 means another bot instance)", exc.code)
                     await asyncio.sleep(10 if exc.code == 409 else 3)

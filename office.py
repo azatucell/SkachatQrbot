@@ -1,0 +1,339 @@
+"""Telegram native menus, admin controls, subscription and local counters.
+No media, credentials or user message contents are retained by this module.
+"""
+from __future__ import annotations
+import html
+import logging
+import shutil
+import time
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+LOG = logging.getLogger("skachatqr.office")
+SUB_REQUEST_ID = 73422
+GREETING = "Assalamu aleykum va rahmatulahu baraktu"
+# Keys stay stable across three languages.
+LABELS = {
+ "kaa": {
+  "save":"📥 Save","extra":"🧩 Qosımsha xızmetler","help":"✉️ Járdem","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanalı","sub":"🔔 Májbúriy aǵzalıq","stats":"📊 Statistika","services":"➕ Xızmet qosıw","choose_sub":"Kanal tańlaw","toggle":"Qosıw / óshiriw","check_sub":"✅ Tekseriw","new":"➕ Jańa xızmet","remove":"➖ Xızmetti alıp taslaw","status":"Bot jaǵdayı","errors":"Qátelikler","link":"Silteme jiberiń.","intro":"Instagram, TikTok, YouTube, Telegram hám basqa saytlardan media júklew. Audio alıw, domalaq video hám qosıq tanıw.","pick":"Xızmetti tańlań.","support":"Adminǵa xabarıńızdı jazıń. Xabar adminǵa jiberiledi.","sent":"Xabar adminǵa jiberildi.","support_unavailable":"Admin menen baylanıs házir múmkin emes.","need_sub":"Bot xızmetlerinen paydalanıw ushın kanalǵa aǵza bolıń, keyin tekseriń.","sub_bad":"Bot hám siz kanal admini bolıwıńız kerek. Arxiv kanalın tańlamań. Jeke kanal ushın botqa shaqırıw ruqsatı kerek.","sub_ready":"Aǵzalıq sazlandı.","sub_missing":"Aldın kanal tańlań.","sub_off":"Óshirilgen","sub_on":"Qosılǵan","add_prompt":"Xızmet atı | túri\nTúrleri: save, audio, note, recognize yamasa https://...\nMısal: MP3 | audio","add_bad":"Format nadurıs yamasa atı bánt. Qayta jazıń.","added":"Xızmet qosıldı.","remove_prompt":"Alıp taslaw ushın xızmet atın tańlań.","removed":"Xızmet alıp taslandı.","empty":"Xızmetler joq.","apology":"Keshirim soraymız. Mashqalanı tekserip, bartarap etiwge tırısamız.","users":"Paydalanıwshılar","jobs":"Tabıslı xızmetler","downloads":"Júklewler","top":"Eń aktiv paydalanıwshı","ram":"RAM","disk":"Disk","since":"Esap baslanǵan","super":"Super Download","no_source":"Aldın video yamasa audio jiberiń.","archive_state":"Arxiv","selected":"Tańlanǵan","not_selected":"Tańlanbaǵan"},
+ "uz": {
+  "save":"📥 Save","extra":"🧩 Qo‘shimcha xizmatlar","help":"✉️ Yordam","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanali","sub":"🔔 Majburiy obuna","stats":"📊 Statistika","services":"➕ Xizmat qo‘shish","choose_sub":"Kanal tanlash","toggle":"Yoqish / o‘chirish","check_sub":"✅ Tekshirish","new":"➕ Yangi xizmat","remove":"➖ Xizmatni olib tashlash","status":"Bot holati","errors":"Xatoliklar","link":"Havola yuboring.","intro":"Instagram, TikTok, YouTube, Telegram va boshqa saytlardan media yuklash. Audio ajratish, dumaloq video va qo‘shiqni tanish.","pick":"Xizmatni tanlang.","support":"Adminga xabaringizni yozing. Xabar adminga yuboriladi.","sent":"Xabar adminga yuborildi.","support_unavailable":"Admin bilan bog‘lanish hozir mavjud emas.","need_sub":"Bot xizmatlaridan foydalanish uchun kanalga obuna bo‘ling, keyin tekshiring.","sub_bad":"Siz va bot kanal administratori bo‘lishingiz kerak. Arxiv kanalini tanlamang. Yopiq kanal uchun botga taklif qilish huquqi kerak.","sub_ready":"Obuna sozlandi.","sub_missing":"Avval kanalni tanlang.","sub_off":"O‘chirilgan","sub_on":"Yoqilgan","add_prompt":"Xizmat nomi | turi\nTurlari: save, audio, note, recognize yoki https://...\nMasalan: MP3 | audio","add_bad":"Format noto‘g‘ri yoki nom band. Qayta yozing.","added":"Xizmat qo‘shildi.","remove_prompt":"Olib tashlash uchun xizmat nomini tanlang.","removed":"Xizmat olib tashlandi.","empty":"Xizmatlar yo‘q.","apology":"Kechirim so‘raymiz. Muammoni tekshirib, bartaraf etishga harakat qilamiz.","users":"Foydalanuvchilar","jobs":"Muvaffaqiyatli xizmatlar","downloads":"Yuklashlar","top":"Eng faol foydalanuvchi","ram":"RAM","disk":"Disk","since":"Hisob boshlangan","super":"Super Download","no_source":"Avval video yoki audio yuboring.","archive_state":"Arxiv","selected":"Tanlangan","not_selected":"Tanlanmagan"},
+ "ru": {
+  "save":"📥 Save","extra":"🧩 Доп. услуги","help":"✉️ Помощь","admin":"⚙️ Админ-офис","archive":"📦 Архивный канал","sub":"🔔 Обязательная подписка","stats":"📊 Статистика","services":"➕ Добавить услугу","choose_sub":"Выбрать канал","toggle":"Вкл. / выкл.","check_sub":"✅ Проверить","new":"➕ Новая услуга","remove":"➖ Удалить услугу","status":"Статус бота","errors":"Ошибки","link":"Отправьте ссылку.","intro":"Загрузка медиа из Instagram, TikTok, YouTube, Telegram и других сайтов. Извлечение аудио, видеосообщения и распознавание музыки.","pick":"Выберите услугу.","support":"Напишите сообщение администратору. Оно будет отправлено администратору.","sent":"Сообщение отправлено администратору.","support_unavailable":"Связь с администратором сейчас недоступна.","need_sub":"Для использования бота подпишитесь на канал, затем проверьте подписку.","sub_bad":"Вы и бот должны быть администраторами канала. Не выбирайте архив. Для закрытого канала боту нужно право приглашать.","sub_ready":"Подписка настроена.","sub_missing":"Сначала выберите канал.","sub_off":"Выключена","sub_on":"Включена","add_prompt":"Название | тип\nТипы: save, audio, note, recognize или https://...\nПример: MP3 | audio","add_bad":"Неверный формат или название занято. Повторите.","added":"Услуга добавлена.","remove_prompt":"Выберите услугу для удаления.","removed":"Услуга удалена.","empty":"Нет услуг.","apology":"Приносим извинения. Проверим проблему и постараемся её устранить.","users":"Пользователи","jobs":"Успешные услуги","downloads":"Загрузки","top":"Самый активный пользователь","ram":"RAM","disk":"Диск","since":"Начало учёта","super":"Super Download","no_source":"Сначала отправьте видео или аудио.","archive_state":"Архив","selected":"Выбран","not_selected":"Не выбран"}
+}
+LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
+PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
+ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors"}
+
+def platform_name(request, service):
+    host = (request or "").lower().rstrip(".")
+    if service == "telegram_file" or host in {"t.me","telegram.me","www.t.me","resolve","privatepost"}:
+        return "Telegram"
+    for platform, domains in (("Instagram",("instagram.com",)),("TikTok",("tiktok.com",)),("YouTube",("youtube.com","youtu.be"))):
+        if any(host == d or host.endswith("."+d) for d in domains):
+            return platform
+    return "Super Download"
+
+def membership_ok(member):
+    return member.get("status") in {"member","administrator","creator"} or member.get("status") == "restricted" and member.get("is_member",False)
+
+def resources(data):
+    memory = None
+    cap = None
+    for current, limit in (("/sys/fs/cgroup/memory.current","/sys/fs/cgroup/memory.max"),("/sys/fs/cgroup/memory/memory.usage_in_bytes","/sys/fs/cgroup/memory/memory.limit_in_bytes")):
+        try:
+            memory=int(Path(current).read_text().strip())//1048576
+            value=Path(limit).read_text().strip()
+            cap=int(value)//1048576 if value.isdigit() and int(value)<2**50 else None
+            break
+        except (OSError,ValueError):
+            continue
+    if memory is None:
+        try:
+            import resource
+            memory=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss//1024
+        except Exception:
+            pass
+    disk=shutil.disk_usage(data)
+    return (f"{memory} MB" + (f" / {cap} MB" if cap else "") if memory is not None else "—",
+            f"{disk.used/1073741824:.2f} / {disk.total/1073741824:.2f} GB")
+
+class OfficeMixin:
+    def init_office(self, read_json, atomic_json, buttons, old_ui, archive_request):
+        self._office_save = atomic_json
+        self._office_buttons = buttons
+        self._office_old_ui = old_ui
+        self._archive_request = archive_request
+        self.office_path = self.data/"office_settings.json"
+        self.office_settings = read_json(self.office_path)
+        self.office_settings.setdefault("subscription", {})
+        self.office_settings.setdefault("services", {})
+        self.stats_path = self.data/"office_stats.json"
+        self.stats = read_json(self.stats_path)
+        self.stats.setdefault("since",int(time.time()))
+        self.stats.setdefault("users",{})
+        self.stats.setdefault("platforms",{})
+        self.stats.setdefault("jobs",0)
+        for uid in list(self.languages)+list(self.last)+[e.get("user") for e in self.errors.values() if isinstance(e,dict)]:
+            if str(uid).isdigit():
+                self.stats["users"].setdefault(str(uid),0)
+        self.office_screens = {}
+        self.office_messages = {}
+        self.support_last = {}
+        self.pending_tool = {}
+
+    def office_label(self,user,key):
+        return LABELS[self.language(user)].get(key,key)
+
+    def is_admin(self,user):
+        return bool(self.admin and user == self.admin)
+
+    def save_office(self):
+        self._office_save(self.office_path,self.office_settings)
+
+    def track_user(self,user):
+        if str(user) not in self.stats["users"]:
+            self.stats["users"][str(user)]=0
+            try:self._office_save(self.stats_path,self.stats)
+            except OSError:LOG.warning("Could not save user counters")
+
+    def track_success(self,user,service,request):
+        self.track_user(user)
+        self.stats["users"][str(user)]+=1
+        self.stats["jobs"]+=1
+        if service in {"download","telegram_file"} or service=="audio" and request:
+            platform=platform_name(request,service)
+            self.stats["platforms"][platform]=self.stats["platforms"].get(platform,0)+1
+        try:self._office_save(self.stats_path,self.stats)
+        except OSError:LOG.warning("Could not save usage counters")
+
+    def stats_text(self,user):
+        l=lambda k:self.office_label(user,k)
+        users=self.stats["users"]
+        top=max(users.items(),key=lambda item:item[1],default=("",0))
+        ram,disk=resources(self.data)
+        lines=[l("stats"),f'{l("users")}: {len(users)}',f'{l("jobs")}: {self.stats["jobs"]}',f'{l("downloads")}: {sum(self.stats["platforms"].values())}',
+               f'{l("top")}: {top[0]} · {top[1]}' if top[1] else f'{l("top")}: —',f'{l("ram")}: {ram}',f'{l("disk")}: {disk}',"",
+               *[f'{p}: {self.stats["platforms"].get(p,0)}' for p in PLATFORMS],
+               "",f'{l("since")}: {time.strftime("%Y-%m-%d",time.gmtime(self.stats["since"]))}']
+        return "\n".join(lines)
+
+    def office_keyboard(self,user,screen="main"):
+        l=lambda k:self.office_label(user,k)
+        a,b,c,d,_=self._office_buttons[self.language(user)]
+        back=self.t(user,"menu")
+        source=self.last.get(user)
+        if screen in ADMIN_SCREENS and not self.is_admin(user):
+            screen="main"
+        if screen=="main":
+            rows=[[l("save")],[l("extra")],[l("help"),d]]
+            if self.is_admin(user):rows.append([l("admin")])
+        elif screen=="save":
+            rows=[["Instagram","TikTok"],["YouTube","Telegram"],[l("super")]]
+        elif screen in {"extra","result"}:
+            rows=[[c],[b,a]] if screen=="extra" or (source and source.kind=="video") else [[c]] if source and source.kind=="audio" else []
+            if screen=="extra":
+                rows += [[name] for name in self.office_settings["services"]]
+        elif screen=="language":
+            rows=[[name] for name in LANG_CHOICES]
+        elif screen=="admin":
+            rows=[[l("archive"),l("sub")],[l("stats"),l("services")]]
+        elif screen=="archive":
+            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":{"request_id":self._archive_request,"chat_is_channel":True,"chat_has_username":False,"bot_is_member":True}}],
+                  [l("status"),l("errors")]]
+        elif screen=="subscription":
+            rows=[[{"text":l("choose_sub"),"request_chat":{"request_id":SUB_REQUEST_ID,"chat_is_channel":True,"bot_is_member":True}}],[l("toggle")]]
+        elif screen=="services":
+            rows=[[l("new")],[l("remove")]]
+        elif screen=="remove_service":
+            rows=[[name] for name in self.office_settings["services"]]
+        elif screen=="subscribe":
+            rows=[[l("check_sub")]]
+        else:
+            rows=[]
+        if screen!="main":rows.append([back])
+        return {"keyboard":[[{"text":x} if isinstance(x,str) else x for x in row] for row in rows],"resize_keyboard":True,"is_persistent":True}
+
+    async def delete_ui_message(self,user,mid):
+        if isinstance(mid,int) and mid>0:
+            try:await self.api("deleteMessage",{"chat_id":user,"message_id":mid},timeout=8)
+            except Exception:pass
+
+    async def clear_screen(self,user):
+        mid=self.office_messages.pop(user,None)
+        await self.delete_ui_message(user,mid)
+
+    async def show_screen(self,user,screen,text=None,*,greet=False):
+        if screen in ADMIN_SCREENS and not self.is_admin(user):screen="main"
+        self.office_screens[user]=screen
+        if screen!="waiting":self.pending_tool.pop(user,None)
+        l=lambda k:self.office_label(user,k)
+        if text is None:
+            text={"main":l("intro"),"save":l("pick"),"extra":l("pick"),"result":self.t(user,"done"),
+                  "language":"Til / Til tańlań / Язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
+                  "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
+                  "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
+                  "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else l("not_selected")),
+                  "subscription":f'{l("sub")}: '+(l("sub_on") if self.office_settings["subscription"].get("enabled") else l("sub_off"))
+                  }.get(screen,l("pick"))
+        if greet:
+            text="<b>"+GREETING+"</b>\n\n"+html.escape(text)
+        await self.clear_screen(user)
+        msg=await self.tell(user,text,markup=self.office_keyboard(user,screen),parse_mode="HTML" if greet else None)
+        if isinstance(msg,dict) and isinstance(msg.get("message_id"),int):
+            self.office_messages[user]=msg["message_id"]
+
+    async def subscription_allowed(self,user,*,show=True):
+        sub=self.office_settings["subscription"]
+        if self.is_admin(user) or not sub.get("enabled"):return True
+        try:
+            member=await self.api("getChatMember",{"chat_id":sub["channel_id"],"user_id":user},timeout=12)
+            if membership_ok(member):return True
+        except Exception:
+            LOG.warning("Mandatory subscription membership check failed")
+        if show:
+            await self.show_screen(user,"subscribe",self.office_label(user,"need_sub")+"\n\n"+str(sub.get("join_url","")))
+        return False
+
+    async def select_subscription(self,user,shared):
+        if not self.is_admin(user) or shared.get("request_id")!=SUB_REQUEST_ID:return
+        candidate=str(shared.get("chat_id",""))
+        if not candidate.startswith("-100") or not candidate[1:].isdigit() or candidate==str(self.archive):
+            await self.show_screen(user,"subscription",self.office_label(user,"sub_bad"));return
+        try:
+            identity=await self.api("getMe")
+            chat=await self.api("getChat",{"chat_id":candidate})
+            bot=await self.api("getChatMember",{"chat_id":candidate,"user_id":identity["id"]})
+            owner=await self.api("getChatMember",{"chat_id":candidate,"user_id":user})
+            if chat.get("type")!="channel" or bot.get("status") not in {"administrator","creator"} or owner.get("status") not in {"administrator","creator"}:
+                raise ValueError("Channel admin rights required")
+            username=chat.get("username")
+            if username:
+                join="https://t.me/"+username
+            else:
+                if not bot.get("can_invite_users") and bot.get("status")!="creator":raise ValueError("Invite rights required")
+                invite=await self.api("createChatInviteLink",{"chat_id":candidate,"name":"SkachatQr subscription"})
+                join=invite["invite_link"]
+            self.office_settings["subscription"]={"channel_id":candidate,"join_url":join,"enabled":True}
+            self.save_office()
+            await self.show_screen(user,"subscription",self.office_label(user,"sub_ready"))
+        except Exception:
+            await self.show_screen(user,"subscription",self.office_label(user,"sub_bad"))
+
+    async def office_handle(self,user,message,text,command):
+        """Only handles menu presses or a screen-specific text input."""
+        screen=self.office_screens.get(user,"main")
+        l=lambda k:self.office_label(user,k)
+        shared=message.get("chat_shared")
+        if shared and shared.get("request_id")==SUB_REQUEST_ID:
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.select_subscription(user,shared)
+            return True
+        if message.get("chat_shared") or not message.get("text"):return False
+        if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
+            if text and message.get("text"):await self.delete_ui_message(user,message.get("message_id"))
+            if str(user) not in self.languages:await self.show_screen(user,"language",greet=True)
+            else:await self.show_screen(user,"main",greet=command=="/start")
+            return True
+        if command in {"/lang","/language"} or text in {b[3] for b in self._office_buttons.values()}:
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.show_screen(user,"language")
+            return True
+        selected=LANG_CHOICES.get(text) or (command[1:] if command in {"/kaa","/uz","/ru"} else None)
+        if selected:
+            self.languages[str(user)]=selected
+            self._office_save(self.languages_path,self.languages)
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.show_screen(user,"main",greet=True)
+            return True
+        # Only textual messages may be menu presses; never delete user media.
+        if not message.get("text"):
+            return False
+        keys={v[k]:k for v in LABELS.values() for k in ("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors")}
+        action=keys.get(text)
+        if command in {"/admin","/status","/errors","/help"}:
+            action={"/admin":"admin","/status":"status","/errors":"errors","/help":"help"}[command]
+        if action or text in PLATFORMS:
+            await self.delete_ui_message(user,message.get("message_id"))
+            if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors"} and not self.is_admin(user):
+                await self.show_screen(user,"main")
+                return True
+            if action in {"save","extra"} or text in PLATFORMS:
+                if not await self.subscription_allowed(user):return True
+            if action=="save":await self.show_screen(user,"save")
+            elif action=="extra":await self.show_screen(user,"extra")
+            elif action=="help":await self.show_screen(user,"support")
+            elif action=="admin":await self.show_screen(user,"admin")
+            elif action=="archive":
+                if self.bot_id:self.archive_ready=await self.check_archive(self.bot_id)
+                await self.show_screen(user,"archive")
+            elif action=="sub":await self.show_screen(user,"subscription")
+            elif action=="stats":await self.show_screen(user,"stats")
+            elif action=="services":await self.show_screen(user,"services")
+            elif action=="new":await self.show_screen(user,"add_service")
+            elif action=="remove":await self.show_screen(user,"remove_service")
+            elif action=="toggle":
+                sub=self.office_settings["subscription"]
+                if not sub.get("channel_id"):await self.show_screen(user,"subscription",l("sub_missing"))
+                else:
+                    sub["enabled"]=not sub.get("enabled",False);self.save_office()
+                    await self.show_screen(user,"subscription")
+            elif action=="check_sub":
+                if await self.subscription_allowed(user):await self.show_screen(user,"main")
+            elif action=="status":
+                identity=await self.api("getMe");self.archive_ready=await self.check_archive(int(identity["id"]))
+                ram,disk=resources(self.data)
+                await self.show_screen(user,"archive",f'Telegram API: OK\n{l("archive_state")}: {self.archive_ready}\nRAM: {ram}\nDisk: {disk}')
+            elif action=="errors":
+                items=sorted(self.errors.values(),key=lambda e:e.get("time",0),reverse=True)[:3]
+                await self.show_screen(user,"admin_errors","\n\n".join(self.error_summary(x) for x in items)[:3600] or l("empty"))
+            else:await self.show_screen(user,"waiting",text+"\n\n"+l("link"))
+            return True
+        if screen=="support":
+            if not self.admin:
+                await self.show_screen(user,"support",l("support_unavailable"));return True
+            if time.monotonic()-self.support_last.get(user,-1000)<30:
+                await self.show_screen(user,"support",self.t(user,"busy"));return True
+            try:
+                await self.api("sendMessage",{"chat_id":self.admin,"text":f'✉️ Support\nUser: {user}\n\n{text[:3000]}'})
+                self.support_last[user]=time.monotonic()
+                await self.delete_ui_message(user,message.get("message_id"))
+                await self.show_screen(user,"main",l("sent"))
+            except Exception:
+                await self.show_screen(user,"support",l("support_unavailable"))
+            return True
+        if screen=="add_service" and self.is_admin(user):
+            name,sep,kind=text.partition("|");name=name.strip();kind=kind.strip()
+            reserved=set(keys)|set(PLATFORMS)|set(LANG_CHOICES)|{s for b in self._office_buttons.values() for s in b}|{self.t(user,"menu")}
+            valid=kind in {"save","audio","note","recognize"}
+            if kind.startswith("https://"):
+                try:
+                    u=urlsplit(kind);valid=bool(u.hostname and not u.username and not u.password and len(kind)<=350 and u.port in (None,443))
+                except ValueError:valid=False
+            services=self.office_settings["services"]
+            if not sep or not valid or not 1<=len(name)<=45 or name in reserved or name.startswith("/") or "\n" in name or name in services or len(services)>=20:
+                await self.show_screen(user,"add_service",l("add_bad")+"\n\n"+l("add_prompt"));return True
+            services[name]=kind;self.save_office()
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.show_screen(user,"services",l("added"))
+            return True
+        if screen=="remove_service" and self.is_admin(user) and text in self.office_settings["services"]:
+            self.office_settings["services"].pop(text);self.save_office()
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.show_screen(user,"services",l("removed"));return True
+        custom=self.office_settings["services"].get(text)
+        if custom and screen=="extra":
+            await self.delete_ui_message(user,message.get("message_id"))
+            if not await self.subscription_allowed(user):return True
+            if custom=="save":await self.show_screen(user,"save")
+            elif custom in {"audio","note","recognize"}:
+                if not self.last.get(user) or self.last[user].kind not in {"audio","video"}:
+                    self.pending_tool[user]=custom
+                    await self.show_screen(user,"waiting",l("no_source"))
+                else:
+                    await self.clear_screen(user)
+                    await self.start_job(user,lambda work:self.transform(user,work,custom),custom)
+            else:await self.show_screen(user,"waiting",text+"\n\n"+custom)
+            return True
+        return False

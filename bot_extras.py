@@ -99,21 +99,19 @@ class Progress:
     def __init__(self, bot, user, service):
         self.bot, self.user, self.service = bot, user, service
         self.message_id = None
-        self.stage, self.percent, self.last = None, None, 0.
+        self.stage, self.percent, self.last = None, 0, 0.
+        self.shown = 0
         self.current_stage = "working"
 
     def render(self, stage, percent):
-        service = {"download":"📥 SkachatQr", "audio":"🎧 Audio", "note":"🎥 Video", "recognize":"🎵 Shazam", "telegram_file":"📥 Telegram"}.get(self.service, "SkachatQr")
-        label = stage_text(self.bot.language(self.user),stage) if stage in STAGES else self.bot.t(self.user,stage)
-        if percent is None:
-            return service + "\n" + label
-        percent = min(100, max(0, int(percent)))
-        return f"{service}\n{label}\n{progress_bar(percent)} {percent}%"
+        return f"{max(0,min(100,int(percent or 0)))}%"
+
+    def markup(self):
+        return {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel"}]]}
 
     async def open(self, queued=False):
-        stage = "queued" if queued else "working"
-        markup = {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel"}]]}
-        result = await self.bot.tell(self.user, self.render(stage, None), markup=markup)
+        self.current_stage = "queued" if queued else "working"
+        result = await self.bot.tell(self.user, self.render(self.current_stage, 0), markup=self.markup())
         if isinstance(result, dict):
             self.message_id = result.get("message_id")
 
@@ -121,19 +119,26 @@ class Progress:
         self.current_stage = stage
         if not self.message_id:
             return
-        now = time.monotonic()
-        if not force and stage == self.stage and (now-self.last < 3 or percent == self.percent):
+        # Keep real reported progress monotonic. Unknown-length transfers hold
+        # the last measured value. Never claim 100 until media is delivered.
+        if stage=="complete":
+            self.percent=100
+        elif percent is not None:
+            self.percent=max(self.percent,min(99,max(0,int(percent))))
+        now=time.monotonic()
+        if not force and (self.percent==self.shown or now-self.last<1.4):
             return
-        self.stage, self.percent, self.last = stage, percent, now
+        self.stage,self.shown,self.last=stage,self.percent,now
         try:
             await self.bot.api("editMessageText", {"chat_id":self.user,"message_id":self.message_id,
-                "text":self.render(stage,percent),"reply_markup":{"inline_keyboard":[[{"text":self.bot.t(self.user,"cancel_button"),"callback_data":"cancel"}]]}}, timeout=8)
+                "text":self.render(stage,self.percent),"reply_markup":self.markup()},timeout=8)
         except Exception:
             pass
 
     async def close(self):
         if self.message_id:
+            mid,self.message_id=self.message_id,None
             try:
-                await self.bot.api("deleteMessage", {"chat_id":self.user,"message_id":self.message_id}, timeout=8)
+                await self.bot.api("deleteMessage", {"chat_id":self.user,"message_id":mid},timeout=8)
             except Exception:
                 pass

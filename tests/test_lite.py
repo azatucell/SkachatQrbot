@@ -231,8 +231,9 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Bot(None).archive,"-10012345")
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
-            self.assertTrue(any("request_chat" in b for row in bot.keyboard(9,admin_menu=True)["keyboard"] for b in row))
-            self.assertEqual(len(bot.keyboard(9)["keyboard"]),1)
+            self.assertTrue(any("request_chat" in b for row in bot.office_keyboard(9,"archive")["keyboard"] for b in row))
+            self.assertEqual(len(bot.keyboard(9)["keyboard"]),4)
+            self.assertEqual(len(bot.keyboard(8)["keyboard"]),3)
 
     async def test_attachment_one_gib_uses_only_native_copy(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -310,9 +311,114 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot = Bot(None)
             bot.api = AsyncMock(return_value={})
             await bot.handle({"message":{"chat":{"id":3,"type":"private"},"text":"/start","from":{"first_name":"Test"}}})
-            self.assertIn("inline_keyboard",bot.api.await_args.args[1]["reply_markup"])
+            self.assertIn("keyboard",bot.api.await_args.args[1]["reply_markup"])
+            self.assertEqual(bot.api.await_args.args[1]["parse_mode"],"HTML")
+            self.assertIn("<b>Assalamu aleykum va rahmatulahu baraktu</b>",bot.api.await_args.args[1]["text"])
             await bot.handle({"callback_query":{"id":"x","from":{"id":3,"first_name":"Test"},"data":"lang:ru"}})
             self.assertEqual(Bot(None).language(3),"ru")
+
+    async def test_office_main_admin_only_and_back(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        }, clear=True):
+            bot=Bot(None)
+            ordinary=[b["text"] for row in bot.office_keyboard(8,"main")["keyboard"] for b in row]
+            admin=[b["text"] for row in bot.office_keyboard(9,"main")["keyboard"] for b in row]
+            self.assertEqual(ordinary[0],"📥 Save")
+            self.assertNotIn(bot.office_label(8,"admin"),ordinary)
+            self.assertIn(bot.office_label(9,"admin"),admin)
+            for screen in ("save","extra","support","language","waiting","admin","archive","subscription","services","stats","result"):
+                labels=[b["text"] for row in bot.office_keyboard(9,screen)["keyboard"] for b in row]
+                self.assertEqual(labels.count(bot.t(9,"menu")),1,screen)
+            bot.api=AsyncMock(return_value={"message_id":35})
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"from":{"id":8},"message_id":12,"text":bot.office_label(8,"admin")}})
+            self.assertEqual(bot.office_screens[8],"main")
+
+    async def test_office_menu_cleanup_and_support(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(return_value={"message_id":35})
+            await bot.show_screen(8,"main")
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":12,"text":bot.office_label(8,"help")}})
+            self.assertEqual(bot.office_screens[8],"support")
+            calls=[(c.args[0],c.args[1]) for c in bot.api.await_args_list]
+            self.assertIn(("deleteMessage",{"chat_id":8,"message_id":12}),calls)
+            self.assertIn(("deleteMessage",{"chat_id":8,"message_id":35}),calls)
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":13,"text":"Hello admin"}})
+            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 and "Hello admin" in c.args[1]["text"] for c in bot.api.await_args_list))
+
+    async def test_subscription_channel_and_gate(self):
+        from office import SUB_REQUEST_ID
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+            "ARCHIVE_CHANNEL_ID":"-10012345",
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(side_effect=[{"id":33},{"type":"channel","username":"publictest"},
+                {"status":"administrator"},{"status":"creator"},{"message_id":20}])
+            await bot.select_subscription(8,{"request_id":SUB_REQUEST_ID,"chat_id":-1006789})
+            bot.api.assert_not_awaited()
+            await bot.select_subscription(9,{"request_id":SUB_REQUEST_ID,"chat_id":-1006789})
+            self.assertEqual(Bot(None).office_settings["subscription"]["channel_id"],"-1006789")
+            bot.api=AsyncMock(side_effect=[{"status":"left"},{"message_id":21}])
+            work=AsyncMock()
+            await bot.start_job(8,work,"download","instagram.com")
+            self.assertNotIn(8,bot.active_downloads)
+            work.assert_not_awaited()
+            self.assertEqual(bot.office_screens[8],"subscribe")
+            bot.api=AsyncMock(return_value={"status":"member"})
+            self.assertTrue(await bot.subscription_allowed(8,show=False))
+            self.assertTrue(await bot.subscription_allowed(9,show=False))
+
+    async def test_admin_custom_service_and_stats_persist(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        }, clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={})
+            bot.office_screens[9]="add_service"
+            await bot.office_handle(9,{"text":"MP3 | audio"},"MP3 | audio","mp3")
+            bot.track_success(8,"download","instagram.com")
+            bot.track_success(8,"download","vm.tiktok.com")
+            bot.track_success(7,"telegram_file","")
+            restored=Bot(None)
+            self.assertEqual(restored.office_settings["services"]["MP3"],"audio")
+            self.assertEqual(restored.stats["users"]["8"],2)
+            self.assertEqual(restored.stats["platforms"],{"Instagram":1,"TikTok":1,"Telegram":1})
+            self.assertIn("Instagram: 1",restored.stats_text(9))
+
+    async def test_progress_numeric_and_complete(self):
+        from bot_extras import Progress
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        }, clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":1})
+            progress=Progress(bot,8,"download")
+            await progress.open()
+            await progress.update("download",43,force=True)
+            self.assertEqual(bot.api.await_args.args[1]["text"],"43%")
+            await progress.update("convert",2,force=True)
+            self.assertEqual(bot.api.await_args.args[1]["text"],"43%")
+            await progress.update("download",100,force=True)
+            self.assertEqual(bot.api.await_args.args[1]["text"],"99%")
+            await progress.update("complete",100,force=True)
+            self.assertEqual(bot.api.await_args.args[1]["text"],"100%")
+            await progress.close()
+            self.assertIsNone(progress.message_id)
+
+    async def test_user_error_apology_and_archive_diagnostic(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10012345",
+        },clear=True):
+            bot=Bot(None);bot.archive_ready=True;bot.api=AsyncMock(return_value={"message_id":88})
+            async def bad(work):
+                raise MediaError("test failure", "network",reason="TEST_ERROR")
+            await bot.run_job(7,bad,"download","instagram.com")
+            notifications=[c.args[1] for c in bot.api.await_args_list if c.args[0]=="sendMessage"]
+            self.assertTrue(any(x["chat_id"]==bot.archive and "TEST_ERROR" in x["text"] for x in notifications))
+            self.assertTrue(any(x["chat_id"]==7 and x["text"]==bot.office_label(7,"apology") for x in notifications))
+            self.assertFalse(any(x["chat_id"]==7 and "TEST_ERROR" in x["text"] for x in notifications))
 
     async def test_private_archive_delivery(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
