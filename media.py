@@ -722,7 +722,7 @@ async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, tim
     # Both decoder and encoder plus filter chains are single-threaded.
     info = await probe_media(source)
     streams = info["streams"]
-    if kind in {"audio", "recognize"} and not any(s.get("codec_type") == "audio" for s in streams):
+    if kind in {"audio", "recognize", "song_sample"} and not any(s.get("codec_type") == "audio" for s in streams):
         raise MediaError("Audio yo‘li mavjud emas.", "no_audio")
     if kind == "note" and not any(s.get("codec_type") == "video" for s in streams):
         raise MediaError("Video yo‘li mavjud emas.", "no_video")
@@ -730,11 +730,14 @@ async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, tim
     command = [ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                "-i", str(source)]
-    if kind == "recognize" and sample_start > 0:
+    if kind in {"recognize","song_sample"} and sample_start > 0:
         command[-2:-2] = ["-ss", str(sample_start)]
     if kind == "audio":
         target = work / "audio.mp3"
         args = ["-vn", "-c:a", "libmp3lame", "-q:a", "2"]
+    elif kind == "song_sample":
+        target = work / "song_sample.mp3"
+        args = ["-t", "12", "-vn", "-c:a", "libmp3lame", "-q:a", "2"]
     elif kind == "note":
         target = work / "note.mp4"
         args = ["-t", "60", "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=480:480,setsar=1,fps=30",
@@ -747,7 +750,7 @@ async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, tim
         raise ValueError("unknown conversion")
     duration = duration_of(info)
     if kind == "note": duration = min(60, duration)
-    if kind == "recognize": duration = min(12, max(0, duration - sample_start))
+    if kind in {"recognize","song_sample"}: duration = min(12, max(0, duration - sample_start))
     await run_bounded(command + args + ["-threads", "1", "-progress", "pipe:1", "-nostats", str(target)], work, max_bytes * 3 + 8 * MIB, timeout, duration=duration)
     result = checked_file(target, max_bytes)
     await probe_media(result)

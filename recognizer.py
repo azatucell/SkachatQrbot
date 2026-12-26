@@ -30,7 +30,7 @@ def track_info(track):
 async def recognize_matches(shazam, paths):
     matches, votes = {}, {}
     errors=[]
-    for name in paths[:5]:
+    for index,name in enumerate(paths[:5]):
         try:
             result=await asyncio.wait_for(shazam.recognize(name),timeout=18)
         except Exception as exc:
@@ -42,7 +42,7 @@ async def recognize_matches(shazam, paths):
         if not title:continue
         key=(normal(title),normal(artist))
         votes[key]=votes.get(key,0)+1
-        matches.setdefault(key,{**info,"origin":"recognized"})
+        matches.setdefault(key,{**info,"origin":"recognized","sample_indices":[]})["sample_indices"].append(index)
     if not matches:
         if errors and len(errors)==len(paths[:5]):raise errors[0]
         return []

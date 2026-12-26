@@ -625,7 +625,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.select_song(9,"song:"+token+":0")
             bot.start_job.assert_awaited_once()
             self.assertEqual(bot.start_job.await_args.args[2],"audio")
-            self.assertIn(bot.office_label(9,"song_audio_help"),bot.api.await_args.args[1]["text"])
+            self.assertEqual(bot.start_job.await_count,1)
             bot.start_job.reset_mock()
             bot.last[9]=Source(time.time()+1,file_id="different",user_supplied=True)
             await bot.select_uploaded_song_audio(9,token)
@@ -634,6 +634,30 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.show_song_choices(9,matches)
             await bot.select_song(9,"song:"+bot.song_choices[9][0]+":0")
             bot.start_job.assert_not_awaited()
+
+    async def test_multiple_recognitions_select_correct_uploaded_sample(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":35});bot.start_job=AsyncMock()
+            bot.last[9]=Source(time.time(),file_id="my-upload",user_supplied=True)
+            await bot.show_song_choices(9,[{"title":"First","artist":"One","sample_offsets":[0]},
+                                        {"title":"Second","artist":"Two","sample_offsets":[18]},
+                                        {"title":"Related","artist":"Two","origin":"related"}])
+            token=bot.song_choices[9][0]
+            await bot.select_song(9,"song:"+token+":1")
+            bot.start_job.assert_awaited_once()
+            bot.resolve_source=AsyncMock(return_value=Path(folder)/"input.mp4")
+            bot.send_file=AsyncMock()
+            with patch("main.convert_media",new=AsyncMock(return_value=Path(folder)/"song_sample.mp3")) as convert:
+                await bot.start_job.await_args.args[1](Path(folder))
+                self.assertEqual(convert.await_args.args[2],"song_sample")
+                self.assertEqual(convert.await_args.kwargs["sample_start"],18)
+                self.assertEqual(bot.send_file.await_args.kwargs["title"],"Second")
+            bot.start_job.reset_mock()
+            await bot.select_song(9,"song:"+token+":2")
+            bot.start_job.assert_not_awaited()
+            self.assertIn(9,bot.pending_shazam_upload)
 
     async def test_all_keyboards_emoji_and_three_columns(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
@@ -681,6 +705,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         found=await recognize_matches(shazam,["x","y","z"])
         self.assertEqual([m["title"] for m in found],["Example","Other","Example (Live)"])
         self.assertEqual(found[-1]["origin"],"related")
+        self.assertEqual(found[0]["sample_indices"],[1,2])
+        self.assertEqual(found[1]["sample_indices"],[0])
 
     async def test_office_main_admin_only_and_back(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

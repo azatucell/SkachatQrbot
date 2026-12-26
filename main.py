@@ -509,7 +509,7 @@ class Bot(OfficeMixin):
         source.kind = kind
         self.remember_path(user, path, source)
 
-    async def send_file(self, user: int, path: Path, kind: str = "") -> dict:
+    async def send_file(self, user: int, path: Path, kind: str = "", *, title="", performer="", caption="") -> dict:
         checked_file(path, self.max_bytes)
         suffix = path.suffix.lower()
         method, field = ("sendVideoNote", "video_note") if kind == "note" else (
@@ -522,6 +522,10 @@ class Bot(OfficeMixin):
                 form = aiohttp.FormData()
                 form.add_field("chat_id", str(user))
                 form.add_field(f, stream, filename=path.name)
+                if caption:form.add_field("caption",caption[:1024])
+                if m == "sendAudio":
+                    if title:form.add_field("title",title[:64])
+                    if performer:form.add_field("performer",performer[:64])
                 if m == "sendVideo":
                     form.add_field("supports_streaming", "true")
                 if m == "sendVideoNote":
@@ -938,6 +942,9 @@ class Bot(OfficeMixin):
                           work, self.max_bytes * 3, min(self.timeout, 120))
         data = read_json(result)
         matches = data.get("matches") or ([data] if data.get("title") else [])
+        for match in matches:
+            if isinstance(match,dict):
+                match["sample_offsets"]=[offsets[i] for i in match.get("sample_indices",[]) if type(i) is int and 0<=i<len(offsets)]
         await self.show_song_choices(user,matches)
 
     @staticmethod
@@ -962,7 +969,8 @@ class Bot(OfficeMixin):
                 continue
             item={"title":str(raw["title"]).strip()[:160],"artist":str(raw.get("artist") or "").strip()[:160],
                   "album":str(raw.get("album") or "").strip()[:100],"url":self.official_song_url(raw.get("url")),
-                  "origin":"related" if raw.get("origin")=="related" else "recognized"}
+                  "origin":"related" if raw.get("origin")=="related" else "recognized",
+                  "sample_offsets":[float(x) for x in raw.get("sample_offsets",[]) if type(x) in (int,float) and 0<=x<=self.duration][:5]}
             if item not in items:items.append(item)
             if len(items)==5:break
         if not items:
@@ -990,6 +998,17 @@ class Bot(OfficeMixin):
         source=self.last.get(user)
         return bool(source and source.user_supplied and len(entry)>3 and entry[3]==source.stamp and source.kind in {"video","audio"})
 
+    async def send_recognized_audio(self,user,work,entry,item,*,sample_only=False):
+        if not self.uploaded_song_source(user,entry):
+            raise MediaError("Original uploaded media unavailable.","no_source")
+        source=await self.resolve_source(user,work)
+        offset=item["sample_offsets"][0] if sample_only else 0
+        output=await convert_media(source,work,"song_sample" if sample_only else "audio",
+                                   self.max_bytes,self.timeout,sample_start=offset)
+        await report_progress("upload",None)
+        await self.send_file(user,output,"audio",title=item["title"],performer=item["artist"],
+                             caption=self.office_label(user,"song_sample_caption" if sample_only else "song_source_caption"))
+
     async def select_song(self,user,data):
         parts=data.split(":")
         entry=self.song_choices.get(user)
@@ -999,25 +1018,23 @@ class Bot(OfficeMixin):
         if not 0<=index<len(entry[2]):return
         if not await self.subscription_allowed(user):return
         item=entry[2][index]
-        if await self.deliver_uploaded_mp3(user,item["title"],item["artist"]):return
+        # Album-only alternatives cannot be distinguished by our title/artist index.
+        same_recording_key=any(x["origin"]=="recognized" and self.song_key(x["title"],x["artist"])==self.song_key(item["title"],item["artist"]) for x in entry[2])
+        if (item["origin"]=="recognized" or not same_recording_key) and await self.deliver_uploaded_mp3(user,item["title"],item["artist"]):return
+        recognized=sum(x["origin"]=="recognized" for x in entry[2])
+        uploaded=self.uploaded_song_source(user,entry)
+        if uploaded and item["origin"]=="recognized" and (recognized==1 or item["sample_offsets"]):
+            await self.start_job(user,lambda work:self.send_recognized_audio(user,work,entry,item,sample_only=recognized>1),"audio")
+            return
         text=f'🎵 {item["title"]}\n{item["artist"]}'
         if item["album"]:text+="\n"+item["album"]
         l=lambda k:self.office_label(user,k)
         url=item["url"]
         rows=[]
         if url:rows.append([{"text":l("song_listen"),"url":url}])
-        else:text+="\n\n"+l("song_no_link")
-        uploaded=self.uploaded_song_source(user,entry)
-        if uploaded:
-            text+="\n\n"+l("song_audio_help")
-            rows.append([{"text":l("song_audio"),"callback_data":"song_audio:"+entry[0]}])
-        else:text+="\n\n"+l("song_library_missing")+"\n"+l("shazam_upload")
+        text+="\n\n"+l("song_library_missing")+"\n"+l("shazam_upload")
+        self.pending_shazam_upload.add(user)
         await self.tell(user,text,markup={"inline_keyboard":rows} if rows else None)
-        # Auto-extract only from the file this user provided, and only when
-        # the selected actual recognition is the sole recognized track.
-        recognized=sum(x["origin"]=="recognized" for x in entry[2])
-        if uploaded and item["origin"]=="recognized" and recognized==1 and user not in self.active_downloads:
-            await self.start_job(user,lambda work:self.transform(user,work,"audio"),"audio")
 
     async def select_uploaded_song_audio(self,user,token):
         entry=self.song_choices.get(user)
@@ -1120,7 +1137,7 @@ class Bot(OfficeMixin):
             LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
             await progress.close()
             apology=self.office_label(user,"apology")
-            if code=="protected":apology+="\n\n"+self.office_label(user,"protected_help")
+            if code=="protected":apology=self.office_label(user,"protected_help")
             elif request in {"youtube.com","www.youtube.com","m.youtube.com","youtu.be"} and code=="platform_auth":
                 apology+="\n\n"+self.office_label(user,"youtube_help")
             elif service=="shazam_lookup":apology+="\n\n"+self.office_label(user,"shazam_lookup_error")
@@ -1266,7 +1283,7 @@ class Bot(OfficeMixin):
             attachment = next((message[field] for field in ("video", "audio", "video_note", "voice", "animation", "document", "sticker") if message.get(field)), {})
             if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post") or message.get("ttl_seconds") or attachment.get("ttl_seconds"):
                 await self.record_error(user,"telegram_file",MediaError("Protected media","protected"))
-                await self.show_screen(user,"main",self.office_label(user,"apology"))
+                await self.show_screen(user,"main",self.office_label(user,"protected_help"))
                 return
             pending=self.pending_tool.pop(user,None)
             if user in self.pending_shazam_upload and source.kind in {"video","audio"}:
