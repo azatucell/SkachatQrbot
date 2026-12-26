@@ -15,7 +15,7 @@ import signal
 import socket
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, parse_qs
 
 import aiohttp
 
@@ -219,7 +219,7 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def extract_url(text: str) -> str | None:
-    match = re.search(r"https?://[^\s<>\u200b\u200c\u200d\uFEFF]+", text or "", re.I)
+    match = re.search(r"(?:https?|tg)://[^\s<>\u200b\u200c\u200d\uFEFF]+", text or "", re.I)
     return match.group().rstrip(".,);]") if match else None
 
 
@@ -249,17 +249,35 @@ def normalize_platform_url(url: str) -> str:
 def parse_telegram(url: str) -> tuple[str | int, int] | None:
     try:
         parts = urlsplit(url)
-    except ValueError:
-        return None
-    if parts.scheme not in {"http", "https"} or parts.hostname not in {"t.me", "telegram.me", "www.t.me"}:
-        return None
-    segments = [s for s in parts.path.split("/") if s]
-    if segments and segments[0] == "s":
-        segments.pop(0)
-    if len(segments) == 3 and segments[0] == "c" and segments[1].isdigit() and segments[2].isdigit():
-        return int("-100" + segments[1]), int(segments[2])
-    if len(segments) == 2 and re.fullmatch(r"[A-Za-z0-9_]{1,64}", segments[0]) and segments[1].isdigit():
-        return "@" + segments[0], int(segments[1])
+        if parts.username or parts.password:
+            return None
+        if parts.scheme == "tg":
+            params = parse_qs(parts.query)
+            post = params.get("post", [""])[0]
+            if not post.isdigit() or not 0 < int(post) <= 2147483647:
+                return None
+            if parts.hostname == "privatepost":
+                channel = params.get("channel", [""])[0]
+                if re.fullmatch(r"[0-9]{1,13}", channel):
+                    return int("-100" + channel), int(post)
+            elif parts.hostname == "resolve":
+                domain = params.get("domain", [""])[0]
+                if re.fullmatch(r"[A-Za-z0-9_]{1,64}", domain):
+                    return "@" + domain, int(post)
+            return None
+        if parts.scheme not in {"http", "https"} or parts.hostname not in {"t.me", "telegram.me", "www.t.me"} or parts.port not in (None, 80, 443):
+            return None
+        segments = [s for s in parts.path.split("/") if s]
+        if segments and segments[0] == "s":
+            segments.pop(0)
+        if not segments or not segments[-1].isdigit() or not 0 < int(segments[-1]) <= 2147483647:
+            return None
+        if len(segments) in (3, 4) and segments[0] == "c" and re.fullmatch(r"[0-9]{1,13}", segments[1]) and all(x.isdigit() for x in segments[2:]):
+            return int("-100" + segments[1]), int(segments[-1])
+        if len(segments) in (2, 3) and segments[0] != "c" and re.fullmatch(r"[A-Za-z0-9_]{1,64}", segments[0]) and all(x.isdigit() for x in segments[1:]):
+            return "@" + segments[0], int(segments[-1])
+    except (ValueError, OverflowError):
+        pass
     return None
 
 

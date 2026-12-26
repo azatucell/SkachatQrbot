@@ -20,27 +20,25 @@ Bot-Hosting.net kabi kichik RAM'li Python hosting uchun Telegram media bot. Qayt
 | ADMIN_ID | Telegram raqamli ID (admin /status va xususiy havolalar) |
 | API_ID, API_HASH, SESSION_STRING | Telegram postlarini user session orqali olish uchun ixtiyoriy; faqat ruxsatli akkaunt |
 | ARCHIVE_CHANNEL_ID | Ixtiyoriy: bot ham admin bo'lgan arxiv kanalining -100... ID si; server-side nusxalash uchun |
-| ALLOWED_TELEGRAM_USERS | Xususiy kanal havolasiga ruxsatli Telegram ID lar, vergul bilan |
+| ALLOWED_TELEGRAM_USERS | Ixtiyoriy eski MTProto sozlamasi; native private post uchun foydalanuvchi a’zoligi tekshiriladi |
 | MAX_MEDIA_MB | 45 (1–48) |
 | MAX_VIDEO_HEIGHT | 1080 (144–1080) |
 | MAX_DURATION_SECONDS | 900 |
 | JOB_TIMEOUT_SECONDS | 420 |
-| CACHE_MB | 150 |
-| CACHE_TTL_SECONDS | 1800 |
 | SKACHATQR_DATA_DIR | Ixtiyoriy mavjud yoziladigan saqlash papkasi |
 | EXTRA_ALLOWED_DOMAINS | Ixtiyoriy, administrator ishonadigan ochiq media domenlari, vergul bilan |
 
 ## Media xizmatlari
 
 - Instagram, TikTok, YouTube, Facebook, Vimeo, Dailymotion, Reddit, X va SoundCloud'ning ochiq hamda yuklashga ruxsatli havolalari. Saytning o'z cheklovlari, hosting IP bloklari va talab etilgan JS runtime tufayli ayrim havolalar ishlamasligi mumkin.
-- Telegram ochiq va ruxsatli xususiy kanal postlari. Avval bot server-side forward qilishga urinadi (manba saqlanadi va qayta ishlash uchun media file_id olinadi). Fallback uchun mavjud API_ID/API_HASH/SESSION_STRING kerak. Xususiy kanal havolalari admin yoki ALLOWED_TELEGRAM_USERS uchun.
+- Telegram ochiq va ruxsatli xususiy kanal postlari: botga kirish ruxsati va xususiy kanal uchun foydalanuvchining a’zoligi tekshiriladi. Telegram server-side forward/copy ishlatadi: original format/sifat saqlanadi, 1 GB kabi katta mavjud Telegram fayllarida serverga media tushmaydi. Himoyalangan yoki ruxsatsiz postlar ko‘chirilmaydi.
 - Audio (MP3): video yuborib, Audio olish tugmasini bosing; `/audio https://...` ham mumkin.
 - Video xabar: oxirgi videoning 60 soniyasigacha Telegram dumaloq video. 
 - Qo'shiqni tanish: standart requirements ichiga kiritilgan. Bu xizmat alohida child processda ishlaydi.
 - Uch til: Qaraqalpaq, O'zbek, Русский.
-- /cancel, /status (admin), /language. Video yoki audioni qayta ishlash uchun oxirgi fayl vaqtinchalik (standart 30 daqiqa) saqlanadi.
+- /cancel, /status (admin), /language. Buyruqlar menyuda ko‘rsatilmaydi. Oxirgi manbaning faqat Telegram file_id va arxiv xabar ID si saqlanadi; serverda doimiy media kesh yo‘q.
 
-## Xotira va limitlar
+## Telegram arxivi\n\nAdmin botning bosh menyusidagi 📦 tugmasidan bot post yozishga ruxsatli yopiq kanalni tanlaydi. Bot va admin huquqlari tekshiriladi. Tanlov serverning maxfiy JSON sozlamasida saqlanadi, GitHubga yuborilmaydi. `ARCHIVE_CHANNEL_ID` server sozlamasi bo‘lsa, u ustun. Kanalda nusxalash ruxsati yoqilgan bo‘lishi kerak. Telegramdagi asli 1 GB fayllar server-side ko‘chiriladi; boshqa saytdan yangi upload limiti 45 MB. Audio ajratish, video note va musiqa tanish uchun cloud Bot API qayta yuklab olish limiti 20 MB (ixtiyoriy ruxsatli MTProto session bo‘lsa, mavjud 45 MB ishlov limiti).\n\n## Xotira va limitlar
 
 Bitta bot jarayoni, **bitta og‘ir yuklash yoki konvertatsiya va har foydalanuvchi uchun mustaqil navbat**. yt-dlp va FFmpeg alohida jarayonda; FFmpeg 1 thread; parallel fragmentlar 1; fayl va ish vaqti limitlari; vaqtinchalik fayllar tozalanadi. Video standarti 1080p, maksimal yuklanadigan fayl 45 MB. Juda kichik tarifda 360p, 25 MB bilan boshlash mumkin.
 

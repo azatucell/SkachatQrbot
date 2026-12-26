@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from main import Bot, Source, ConfigurationError, load_configuration
+from main import Bot, Source, ConfigurationError, load_configuration, TelegramError, ARCHIVE_REQUEST_ID
 from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
@@ -48,6 +48,9 @@ class URLTests(unittest.TestCase):
         self.assertEqual(parse_telegram("https://t.me/c/1234567890/4"), (-1001234567890, 4))
         self.assertIsNone(parse_telegram("https://other.test/c/123/4"))
         self.assertIsNone(parse_telegram("https://t.me/+something"))
+        self.assertEqual(parse_telegram("https://t.me/c/1234567890/99/4"),(-1001234567890,4))
+        self.assertEqual(parse_telegram("tg://resolve?domain=channel&post=12"),("@channel",12))
+        self.assertEqual(parse_telegram("tg://privatepost?channel=1234567890&post=4"),(-1001234567890,4))
         self.assertEqual(extract_url("see https://youtu.be/example."), "https://youtu.be/example")
 
     def test_format_cap(self):
@@ -161,20 +164,94 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             "ALLOWED_TELEGRAM_USERS": "",
         }, clear=False):
             bot = Bot(None)
-            bot.api = AsyncMock()
+            bot.api = AsyncMock(side_effect=[{"type":"channel"}, {"status":"left"}])
             with self.assertRaises(MediaError):
                 await bot.telegram_link(2, -100123456789, 1, Path(folder))
-            bot.api.assert_not_awaited()
+            self.assertEqual([c.args[0] for c in bot.api.await_args_list], ["getChat", "getChatMember"])
 
     async def test_telegram_forward_keeps_source(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN": "12345:fake", "SKACHATQR_DATA_DIR": folder,
         }, clear=True):
             bot = Bot(None)
-            bot.api = AsyncMock(return_value={"video": {"file_id": "example", "file_size": 123}})
+            bot.api = AsyncMock(side_effect=[{"type":"channel","username":"publictest"}, {"message_id":10,"video":{"file_id":"example","file_size":123}}])
             await bot.telegram_link(2, "@publictest", 1, Path(folder))
-            bot.api.assert_awaited_once_with("forwardMessage", {"chat_id": 2, "from_chat_id": "@publictest", "message_id": 1})
+            bot.api.assert_awaited_with("forwardMessage", {"chat_id": 2, "from_chat_id": "@publictest", "message_id": 1})
             self.assertEqual(bot.last[2].file_id, "example")
+
+    async def test_native_one_gib_archive_no_disk_or_reupload(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder, "ARCHIVE_CHANNEL_ID":"-10099999999",
+        }, clear=True):
+            bot=Bot(None)
+            bot.archive_ready=True
+            bot.api=AsyncMock(side_effect=[{"type":"channel"}, {"status":"member"},
+                {"message_id":99,"document":{"file_id":"giant","file_size":1024*MIB,"file_name":"original.mkv","mime_type":"video/x-matroska"}},
+                {"message_id":100}])
+            bot.get_bot_file=AsyncMock()
+            bot.send_file=AsyncMock()
+            await bot.telegram_link(22,-100123456789,7,Path(folder))
+            self.assertEqual([x.args[0] for x in bot.api.await_args_list],["getChat","getChatMember","forwardMessage","copyMessage"])
+            self.assertEqual(bot.last[22].file_size,1024*MIB)
+            self.assertEqual(bot.last[22].archive_message,99)
+            self.assertEqual(bot.last[22].kind,"video")
+            self.assertIsNone(bot.last[22].path)
+            self.assertEqual(list(bot.cache.iterdir()),[])
+            bot.get_bot_file.assert_not_awaited()
+            bot.send_file.assert_not_awaited()
+
+    async def test_protected_post_never_forwarded(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(return_value={"type":"channel","has_protected_content":True})
+            with self.assertRaises(MediaError) as err:
+                await bot.telegram_link(2,-10012345,9,Path(folder))
+            self.assertEqual(err.exception.code,"protected")
+            bot.api.assert_awaited_once()
+
+    async def test_native_archive_selector_admin_and_restart(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        }, clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(side_effect=[{"id":33},{"type":"channel"},
+                {"status":"administrator","can_post_messages":True},{"status":"creator"},{}])
+            await bot.select_archive(8,{"request_id":ARCHIVE_REQUEST_ID,"chat_id":-10012345})
+            bot.api.assert_not_awaited()
+            await bot.select_archive(9,{"request_id":ARCHIVE_REQUEST_ID,"chat_id":-10012345})
+            self.assertTrue(bot.archive_ready)
+            self.assertEqual(Bot(None).archive,"-10012345")
+            self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
+            self.assertTrue(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
+
+    async def test_attachment_one_gib_uses_only_native_copy(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10012345",
+        }, clear=True):
+            bot=Bot(None)
+            bot.archive_ready=True
+            bot.api=AsyncMock(side_effect=[{"message_id":20},{"message_id":21}])
+            msg={"message_id":10,"document":{"file_id":"large","file_size":1024*MIB,"file_name":"a.zip"}}
+            source=bot.source_from_message(msg)
+            await bot.accept_attachment(2,msg,source,Path(folder))
+            self.assertEqual([x.args[0] for x in bot.api.await_args_list],["copyMessage","copyMessage"])
+            self.assertEqual(bot.last[2].archive_message,20)
+            self.assertEqual(bot.last[2].kind,"document")
+            self.assertIsNone(bot.last[2].path)
+
+    async def test_no_persistent_media_cache(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        }, clear=True):
+            bot=Bot(None)
+            path=bot.work/"media.mp4"
+            path.write_bytes(b"test")
+            bot.remember_path(1,path,Source(1,file_id="same"))
+            self.assertTrue(path.exists())
+            self.assertEqual(list(bot.cache.iterdir()),[])
+            self.assertIsNone(Bot(None).last[1].path)
 
     async def test_source_persist_and_users_isolated(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

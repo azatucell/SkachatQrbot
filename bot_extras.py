@@ -53,6 +53,9 @@ STAGES = {
  "queued": ("Náwbet", "Navbat", "Очередь"),
 }
 REASONS = {
+ "CHANNEL_ACCESS_REQUIRED": ("Jeke kanalǵa bot hám paydalanıwshı ruqsatı kerek, yamasa jazba tabılmadı.", "Bot va foydalanuvchi kanalga kirish huquqiga ega bo‘lishi kerak yoki post topilmadi.", "Боту и пользователю нужен доступ к каналу, либо пост не найден."),
+ "FORWARD_RESTRICTED": ("Jazba kóshiriwden qorǵalǵan.", "Post nusxalashdan himoyalangan.", "Публикация защищена от пересылки."),
+ "TELEGRAM_PROCESS_LIMIT": ("Original Telegramda saqlanadı; bul API menen 20 MB dan úlken fayldı qayta islew múmkin emes.", "Original Telegramda saqlanadi; joriy API bilan 20 MB dan katta faylni qayta ishlash mumkin emas.", "Оригинал сохранён в Telegram; текущий API ограничивает обработку файлов свыше 20 МБ."),
  "INSTAGRAM_EMPTY_RESPONSE": ("Instagram media maǵlıwmatın bos qaytardı; akkaunt talap etiliwi tastıyıqlanbadı.", "Instagram media ma’lumotini bo‘sh qaytardi; login talab qilinishi tasdiqlanmadi.", "Instagram вернул пустые данные; обязательный вход не подтверждён."),
  "PRIVATE_FOLLOWERS_ONLY": ("Post tek usı akkauntqa jazılǵanlar ushın.", "Post faqat ushbu akkaunt obunachilari uchun.", "Пост доступен только подписчикам этого аккаунта."),
  "ANONYMOUS_RATE_LIMIT":("Sayt esapsız kiriw ushın soraw shegin qoydı.", "Sayt akkauntsiz so‘rovlarga vaqtincha limit qo‘ydi.", "Сайт ограничил количество анонимных запросов."),

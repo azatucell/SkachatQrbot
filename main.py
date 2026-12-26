@@ -36,6 +36,12 @@ def request_host(url: str) -> str:
         return (urlsplit(url).hostname or "")[:120]
     except ValueError:
         return "invalid_url"
+ARCHIVE_REQUEST_ID = 73421
+UI = {
+    "kaa": {"archive":"📦 Arxiv kanalın tańlaw","status":"⚙️ Bot jaǵdayı","errors":"📋 Qátelikler","help":"ℹ️ Járdem","actions":"🎛 Media xızmetleri","pick_ok":"✅ Arxiv kanalı ulandı. Fayllar Telegramda saqlanadı.","pick_bad":"⚠️ Jeke kanal tańlań. Bot hám siz kanal admini bolıwıńız kerek; bot jazba jiberiwge ruqsatlı bolıwı kerek.","env_fixed":"Arxiv server sazlamasına baylanısqan.","archive_missing":"ℹ️ Arxiv kanalı ele ulanbaǵan. Fayl Telegramda qaladı.","help_text":"Silteme yamasa fayl jiberiń. Video/audio tayar bolǵanda qosımsha xızmetler ashıladı. Jeke kanalda siz hám botqa ruqsat kerek."},
+    "uz": {"archive":"📦 Arxiv kanalini tanlash","status":"⚙️ Bot holati","errors":"📋 Xatoliklar","help":"ℹ️ Yordam","actions":"🎛 Media xizmatlari","pick_ok":"✅ Arxiv kanali ulandi. Fayllar Telegramda saqlanadi.","pick_bad":"⚠️ Yopiq kanalni tanlang. Siz va bot kanal administratori bo‘lishingiz, bot post yubora olishi kerak.","env_fixed":"Arxiv server sozlamasida belgilangan.","archive_missing":"ℹ️ Arxiv kanali hali ulanmagan. Fayl Telegramda qoladi.","help_text":"Havola yoki fayl yuboring. Video/audio tayyor bo‘lgach qo‘shimcha xizmatlar ochiladi. Yopiq kanal uchun sizga va botga kirish ruxsati kerak."},
+    "ru": {"archive":"📦 Выбрать канал архива","status":"⚙️ Статус бота","errors":"📋 Ошибки","help":"ℹ️ Помощь","actions":"🎛 Медиафункции","pick_ok":"✅ Канал архива подключён. Файлы хранятся в Telegram.","pick_bad":"⚠️ Выберите закрытый канал. Вы и бот должны быть администраторами; боту нужно право публикации.","env_fixed":"Архив задан в настройках сервера.","archive_missing":"ℹ️ Канал архива ещё не подключён. Файл остаётся в Telegram.","help_text":"Отправьте ссылку или файл. Дополнительные функции появятся после получения видео/аудио. Для закрытого канала нужен доступ у вас и бота."},
+}
 BUTTONS = {
     "kaa": ("🎧 Audio alıw", "🎥 Video xabar", "🎵 Qosıqtı tanıw", "🌐 Til", "❌ Biykar etiw"),
     "uz": ("🎧 Audio olish", "🎥 Video xabar", "🎵 Qo‘shiqni tanish", "🌐 Til", "❌ Bekor qilish"),
@@ -43,7 +49,7 @@ BUTTONS = {
 }
 LANG = {
     "kaa": {
-        "welcome": "Assalawma aleykum! 👋 SkachatQr. YouTube, Instagram, TikTok hám Telegram siltemelerin jiberiń. Ruxsatıńız bar medianı júkleń. Audio, video xabar hám qosıq tanıw tómendegi menyuda.",
+        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nSilteme yamasa ruqsatlı media fayl jiberiń.",
         "busy": "⏳ Bot házir bir media menen isleydi. Birazdan qayta urınıń.",
         "working": "⏳ Media tayarlanıp atır...",
         "done": "✅ Tayar!",
@@ -57,7 +63,7 @@ LANG = {
         "notfound": "Qosıqtı anıqlap bolmadı.",
     },
     "uz": {
-        "welcome": "Assalomu alaykum! 👋 SkachatQr. YouTube, Instagram, TikTok yoki Telegram havolasini yuboring. Faqat foydalanishga ruxsatingiz bor mediani yuklang. Audio, video xabar va qo‘shiqni tanish menyuda.",
+        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nHavola yoki ruxsatli media fayl yuboring.",
         "busy": "⏳ Bot hozir bitta media bilan ishlayapti. Birozdan keyin qayta urinib ko‘ring.",
         "working": "⏳ Media tayyorlanmoqda...",
         "done": "✅ Tayyor!",
@@ -71,7 +77,7 @@ LANG = {
         "notfound": "Qo‘shiq aniqlanmadi.",
     },
     "ru": {
-        "welcome": "Привет! 👋 SkachatQr. Отправьте ссылку YouTube, Instagram, TikTok или Telegram. Загружайте только разрешённые материалы. Аудио, видеосообщения и распознавание музыки — в меню.",
+        "welcome": "📥 SkachatQr\n\nInstagram · TikTok · YouTube · Telegram\n\nОтправьте ссылку или разрешённый медиафайл.",
         "busy": "⏳ Бот обрабатывает один файл. Попробуйте немного позже.",
         "working": "⏳ Обрабатываю медиа...",
         "done": "✅ Готово!",
@@ -174,11 +180,14 @@ class Bot:
         self.height = env_int("MAX_VIDEO_HEIGHT", 1080, 144, 1080)
         self.duration = env_int("MAX_DURATION_SECONDS", 900, 30, 3600)
         self.timeout = env_int("JOB_TIMEOUT_SECONDS", 420, 30, 1800)
-        self.cache_bytes = env_int("CACHE_MB", 150, 50, 1000) * MIB
-        self.cache_ttl = env_int("CACHE_TTL_SECONDS", 1800, 60, 86400)
         extra = tuple(x.strip().lower().rstrip(".") for x in os.getenv("EXTRA_ALLOWED_DOMAINS", "").split(",") if x.strip())
         self.allowed_domains = DEFAULT_DOMAINS + extra
         self.data = choose_data_dir()
+        self.archive_env = self.archive
+        self.archive_path = self.data / "archive_config.json"
+        saved_archive = str(read_json(self.archive_path).get("channel_id", ""))
+        if not self.archive and saved_archive.startswith("-100") and saved_archive[1:].isdigit():
+            self.archive = saved_archive
         self.work = self.data / "lite_work"
         self.cache = self.data / "lite_cache"
         for folder in (self.work, self.cache):
@@ -187,7 +196,7 @@ class Bot:
             for child in folder.iterdir():
                 if child.is_dir() and not child.is_symlink() and child.name.startswith("job-"):
                     shutil.rmtree(child, ignore_errors=True)
-                # Cached source files survive restarts until the configured TTL.
+                # Remove obsolete application-owned cache after migrating metadata.
         self.languages_path = self.data / "languages.json"
         self.languages = read_json(self.languages_path)
         self.sources_path = self.data / "sources.json"
@@ -197,6 +206,7 @@ class Bot:
         self.active_downloads: dict[int, asyncio.Task] = {}
         self.slot = asyncio.Semaphore(1)
         self.archive_ready = False
+        self.bot_id = 0
         for uid, item in read_json(self.sources_path).items():
             try:
                 data = dict(item)
@@ -211,9 +221,8 @@ class Bot:
             except (TypeError, ValueError, OSError):
                 continue
         self.purge_cache()
-        referenced = {s.path for s in self.last.values() if s.path}
         for child in self.cache.glob("cached-*"):
-            if child.is_file() and not child.is_symlink() and child not in referenced:
+            if child.is_file() and not child.is_symlink():
                 child.unlink(missing_ok=True)
 
     async def api(self, method: str, payload: dict | aiohttp.FormData | None = None,
@@ -234,12 +243,24 @@ class Bot:
         return LANG[self.language(user)].get(key) or EXTRA[self.language(user)].get(key, key)
 
     def keyboard(self, user: int, *, post: bool = False) -> dict:
-        a, b, c, d, e = BUTTONS[self.language(user)]
-        if post:
-            rows = [[c], [b, a], [self.t(user, "menu")], [e]]
+        a, b, c, d, _ = BUTTONS[self.language(user)]
+        ui = UI[self.language(user)]
+        source = self.last.get(user)
+        if post and source and source.kind in {"video", "audio"}:
+            rows = [[c], [b, a]] if source.kind == "video" else [[c], [a]]
+            rows.append([self.t(user, "menu")])
         else:
-            rows = [[a, b], [c, d], [e]]
-        return {"keyboard": [[{"text": label} for label in row] for row in rows], "resize_keyboard": True}
+            rows = [[d, ui["help"]]]
+            if source and source.kind in {"video", "audio"}:
+                rows.insert(0, [ui["actions"]])
+        keyboard = [[{"text": label} for label in row] for row in rows]
+        if self.admin and user == self.admin and not post:
+            keyboard.append([{"text": ui["archive"], "request_chat": {
+                "request_id": ARCHIVE_REQUEST_ID, "chat_is_channel": True,
+                "chat_has_username": False, "bot_is_member": True,
+            }}])
+            keyboard.append([{"text": ui["status"]}, {"text": ui["errors"]}])
+        return {"keyboard": keyboard, "resize_keyboard": True, "is_persistent": True}
 
     async def tell(self, user: int, text: str, *, keyboard: bool = False, post: bool = False,
                    markup: dict | None = None) -> dict | None:
@@ -271,7 +292,7 @@ class Bot:
         data = {}
         for uid, source in self.last.items():
             item = vars(source).copy()
-            item["path"] = source.path.name if source.path else None
+            item["path"] = None
             data[str(uid)] = item
         atomic_json(self.sources_path, data)
 
@@ -281,31 +302,16 @@ class Bot:
             source.path.unlink(missing_ok=True)
 
     def purge_cache(self) -> None:
-        now = time.time()
         changed = False
         for user, source in list(self.last.items()):
-            if user in self.active_downloads:
-                continue
-            if source.path and (not source.path.is_file() or now - source.stamp > self.cache_ttl):
-                source.path.unlink(missing_ok=True)
+            if source.path:
+                if source.path.parent == self.cache and source.path.name.startswith("cached-"):
+                    source.path.unlink(missing_ok=True)
                 source.path = None
                 changed = True
-            if not source.path and not source.file_id and source.peer is None:
+            if not source.file_id and not (source.peer is not None and source.message_id):
                 self.last.pop(user, None)
                 changed = True
-        files = [(user, s) for user, s in self.last.items() if s.path and s.path.is_file()]
-        total = sum(s.path.stat().st_size for _, s in files)
-        for user, source in sorted(files, key=lambda item: item[1].stamp):
-            if total <= self.cache_bytes:
-                break
-            if user in self.active_downloads:
-                continue
-            total -= source.path.stat().st_size
-            source.path.unlink(missing_ok=True)
-            source.path = None
-            changed = True
-            if not source.file_id and source.peer is None:
-                self.last.pop(user, None)
         if changed:
             self.save_sources()
 
@@ -316,39 +322,74 @@ class Bot:
         self.purge_cache()
 
     def remember_path(self, user: int, path: Path, source: Source | None = None) -> None:
-        target = self.cache / f"cached-{user}-{time.time_ns()}{path.suffix.lower()}"
-        os.replace(path, target)
-        source = source or Source(time.time())
-        source.path = target
-        self.remember(user, source)
+        # Work files are scoped to TemporaryDirectory and never retained.
+        if source and (source.file_id or (source.peer is not None and source.message_id)):
+            source.path = None
+            self.remember(user, source)
 
     @staticmethod
     def source_from_message(message: dict, *, kind: str = "video", peer=None, archive_message=0) -> Source:
-        for field in ("video", "audio", "document", "animation", "voice", "video_note"):
+        for field in ("video", "audio", "document", "animation", "voice", "video_note", "photo", "sticker"):
             item = message.get(field) or {}
+            if field == "photo":
+                item = item[-1] if isinstance(item, list) and item else {}
             if item.get("file_id"):
-                actual_kind = "audio" if field in ("audio", "voice") else kind
+                mime = str(item.get("mime_type", ""))
+                suffix = Path(item.get("file_name") or "").suffix.lower()
+                if field in {"audio", "voice"} or mime.startswith("audio/") or suffix in AUDIO_EXT:
+                    actual_kind = "audio"
+                elif field in {"video", "animation", "video_note"} or mime.startswith("video/") or suffix in VIDEO_EXT:
+                    actual_kind = "video"
+                else:
+                    actual_kind = field
                 return Source(time.time(), file_id=item["file_id"], file_size=int(item.get("file_size") or 0),
-                              filename=item.get("file_name") or ("input.mp4" if field in {"video", "animation", "video_note"} else "input.bin"),
+                              filename=item.get("file_name") or ("input.mp4" if actual_kind == "video" else "input.bin"),
                               peer=peer, message_id=int(message.get("message_id") or 0),
                               archive_message=archive_message, kind=actual_kind)
         return Source(time.time(), peer=peer, message_id=int(message.get("message_id") or 0), archive_message=archive_message, kind=kind)
 
-    async def check_archive(self, bot_id: int) -> bool:
-        if not self.archive:
+    async def check_archive(self, bot_id: int, candidate=None, *, verify_admin=False) -> bool:
+        channel = candidate if candidate is not None else self.archive
+        if not channel:
             return False
         try:
-            chat = await self.api("getChat", {"chat_id": self.archive})
-            # Never put user media or diagnostic details in a public channel.
-            if chat.get("type") != "channel" or chat.get("username") or chat.get("active_usernames"):
-                LOG.warning("Archive needs a private channel.")
+            chat = await self.api("getChat", {"chat_id": channel})
+            if (chat.get("type") != "channel" or chat.get("username") or chat.get("active_usernames")
+                    or chat.get("has_protected_content")):
+                LOG.warning("Archive needs a private channel with forwarding enabled.")
                 return False
-            membership = await self.api("getChatMember", {"chat_id": self.archive, "user_id": bot_id})
-            return membership.get("status") == "creator" or (
-                membership.get("status") == "administrator" and membership.get("can_post_messages", False))
+            membership = await self.api("getChatMember", {"chat_id": channel, "user_id": bot_id})
+            if not (membership.get("status") == "creator" or
+                    membership.get("status") == "administrator" and membership.get("can_post_messages", False)):
+                return False
+            if verify_admin:
+                owner = await self.api("getChatMember", {"chat_id": channel, "user_id": self.admin})
+                if owner.get("status") not in {"administrator", "creator"}:
+                    return False
+            return True
         except Exception as exc:
             LOG.warning("Archive unavailable: %s", type(exc).__name__)
             return False
+
+    async def select_archive(self, user: int, shared: dict) -> None:
+        if not self.admin or user != self.admin or shared.get("request_id") != ARCHIVE_REQUEST_ID:
+            return
+        ui = UI[self.language(user)]
+        candidate = str(shared.get("chat_id", ""))
+        if self.archive_env and self.archive_env != candidate:
+            await self.tell(user, ui["env_fixed"], keyboard=True)
+            return
+        if not candidate.startswith("-100") or not candidate[1:].isdigit():
+            await self.tell(user, ui["pick_bad"], keyboard=True)
+            return
+        identity = await self.api("getMe")
+        if not await self.check_archive(int(identity["id"]), candidate, verify_admin=True):
+            await self.tell(user, ui["pick_bad"], keyboard=True)
+            return
+        atomic_json(self.archive_path, {"channel_id": candidate})
+        self.archive = candidate
+        self.archive_ready = True
+        await self.tell(user, ui["pick_ok"], keyboard=True)
 
     async def publish_media(self, user: int, path: Path, work: Path) -> None:
         await report_progress("inspect", None)
@@ -358,12 +399,13 @@ class Bot:
             path = await ensure_iphone_video(path, work, self.max_bytes, self.timeout)
         await report_progress("upload", None)
         source = None
-        if kind == "video" and self.archive_ready:
+        if self.archive_ready:
+            archive = self.archive
             try:
-                archived = await self.send_file(self.archive, path)
+                archived = await self.send_file(archive, path)
                 archive_id = int(archived["message_id"])
-                await self.api("copyMessage", {"chat_id": user, "from_chat_id": self.archive, "message_id": archive_id})
-                source = self.source_from_message(archived, peer=self.archive, archive_message=archive_id)
+                await self.api("copyMessage", {"chat_id": user, "from_chat_id": archive, "message_id": archive_id})
+                source = self.source_from_message(archived, kind=kind, peer=archive, archive_message=archive_id)
             except Exception as exc:
                 LOG.warning("Archive delivery fallback: %s", type(exc).__name__)
                 await self.record_error(user, "archive", exc)
@@ -448,7 +490,7 @@ class Bot:
 
     async def read_tg(self, user: int, peer: str | int, msg_id: int, work: Path,
                       *, copy_only: bool = False) -> Path | None:
-        archive_owned = bool(self.last.get(user) and self.last[user].archive_message == msg_id and str(peer) == str(self.archive))
+        archive_owned = bool(self.last.get(user) and self.last[user].archive_message == msg_id and str(peer) == str(self.last[user].peer))
         if isinstance(peer, int) and user not in self.private_users and not archive_owned:
             raise MediaError("Jeke Telegram kanal siltemesi tek ruxsatlı paydalanıwshılar ushın.", "telegram_access")
         async with self.user_client() as client:
@@ -486,75 +528,77 @@ class Bot:
             return result
 
     async def telegram_link(self, user: int, peer: str | int, msg_id: int, work: Path) -> None:
-        if isinstance(peer, int) and user not in self.private_users:
-            raise MediaError("Jeke kanal siltemesi tek admin/ruxsatlı adamlar ushın.", "telegram_access")
-        if self.api_id and self.api_hash and self.session_string:
+        # Telegram itself enforces message protection. Never fall back to a
+        # different transport to work around a failed forward.
+        await report_progress("telegram_fetch", None)
+        if str(peer) == str(self.archive) and user != self.admin:
+            raise MediaError("Private archive access denied.", "telegram_access")
+        try:
+            chat = await self.api("getChat", {"chat_id": peer})
+        except TelegramError:
+            if isinstance(peer, int):
+                raise MediaError("Private channel access unavailable.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
+            chat = {}
+        if chat.get("has_protected_content"):
+            raise MediaError("Protected post.", "protected", reason="FORWARD_RESTRICTED")
+        # Private channel/group: verify the requesting user's actual membership.
+        if isinstance(peer, int) or chat and not (chat.get("username") or chat.get("active_usernames")):
             try:
-                path = await self.read_tg(user, peer, msg_id, work)
-                if path:
-                    await self.publish_media(user, path, work)
-                    return
-            except MediaError as exc:
-                # Never route around explicit protection or private access failures.
-                if exc.code in {"protected", "telegram_access"}:
-                    raise
-            except Exception as exc:
-                LOG.warning("Telegram session retrieval: %s", type(exc).__name__)
-        target = self.archive if self.archive_ready else user
-        forwarded = await self.api("forwardMessage", {"chat_id": target, "from_chat_id": peer, "message_id": msg_id})
+                member = await self.api("getChatMember", {"chat_id": peer, "user_id": user})
+                if member.get("status") not in {"member", "administrator", "creator"} and not (member.get("status") == "restricted" and member.get("is_member")):
+                    raise MediaError("Private channel membership required.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED")
+            except TelegramError:
+                raise MediaError("Private channel membership could not be verified.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
+        archive = self.archive if self.archive_ready else None
+        target = archive or user
+        try:
+            forwarded = await self.api("forwardMessage", {"chat_id": target, "from_chat_id": peer, "message_id": msg_id})
+        except TelegramError as exc:
+            detail = exc.detail.lower()
+            if "forwards restricted" in detail or "protected" in detail or "can't be forwarded" in detail:
+                raise MediaError("Protected post.", "protected", reason="FORWARD_RESTRICTED") from None
+            if exc.code in {400, 403}:
+                raise MediaError("Telegram post inaccessible.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
+            raise
         source = self.source_from_message(forwarded, peer=peer)
-        if not source.file_id:
-            if not self.archive_ready and forwarded.get("message_id"):
+        mid = int(forwarded.get("message_id") or 0)
+        if not source.file_id or forwarded.get("has_protected_content") or forwarded.get("paid_media"):
+            if mid:
                 try:
-                    await self.api("deleteMessage", {"chat_id": user, "message_id": forwarded["message_id"]})
+                    await self.api("deleteMessage", {"chat_id": target, "message_id": mid})
                 except Exception:
                     pass
-            raise MediaError("Postda video yoki audio yo‘q.", "invalid_media")
+            raise MediaError("No transferable media.", "protected" if forwarded.get("has_protected_content") or forwarded.get("paid_media") else "invalid_media")
         source.message_id = msg_id
-        if self.archive_ready:
-            archive_mid = int(forwarded["message_id"])
-            source.archive_message = archive_mid
-            source.peer = self.archive
-            source.message_id = archive_mid
-            if source.file_id and source.file_size <= min(self.max_bytes, 20 * MIB):
-                path = await self.get_bot_file(source, work)
-                await self.publish_media(user, path, work)
-                return
-            await self.api("copyMessage", {"chat_id": user, "from_chat_id": self.archive, "message_id": archive_mid})
-        if not self.archive_ready and source.file_id and forwarded.get("message_id") and source.file_size <= min(self.max_bytes, 20*MIB):
-            try:
-                path = await self.get_bot_file(source, work)
-                await self.publish_media(user, path, work)
-                try:
-                    await self.api("deleteMessage", {"chat_id":user,"message_id":forwarded["message_id"]})
-                except Exception:
-                    pass
-                return
-            except Exception:
-                # The forwarded original is already delivered; retain it
-                # but report that iPhone conversion was not completed.
-                self.remember(user, source)
-                raise
+        if archive:
+            source.archive_message = mid
+            source.peer = archive
+            source.message_id = mid
+            await report_progress("upload", None)
+            await self.api("copyMessage", {"chat_id": user, "from_chat_id": archive, "message_id": mid})
+        if not archive and user == self.admin:
+            await self.tell(user, UI[self.language(user)]["archive_missing"])
+        # No getFile or FFmpeg: native Telegram forwarding keeps the original,
+        # including very large documents, without a host upload/download.
         self.remember(user, source)
-        if source.file_size > 20*MIB:
-            raise MediaError("Original saqlandi, konvertatsiya cheklangan.", "original_only")
 
     async def resolve_source(self, user: int, work: Path) -> Path:
         self.purge_cache()
         source = self.last.get(user)
-        if not source:
+        if not source or source.kind not in {"video", "audio"}:
             raise MediaError(self.t(user, "last"), "no_source")
-        if source.path:
-            return checked_file(source.path, self.max_bytes)
-        if source.file_id:
-            if source.file_size <= min(self.max_bytes, 20 * MIB) or source.peer is None:
+        if source.file_id and source.file_size <= min(self.max_bytes, 20 * MIB):
+            try:
                 return await self.get_bot_file(source, work)
-            if not (self.api_id and self.api_hash and self.session_string):
-                raise MediaError("Telegram bu faylni qayta ishlash uchun 20 MB dan kichik fayl talab qiladi.", "size")
-        if source.peer is not None:
+            except MediaError as exc:
+                if exc.code != "size":
+                    raise
+        if source.peer is not None and source.file_size <= self.max_bytes and self.api_id and self.api_hash and self.session_string:
             path = await self.read_tg(user, source.peer, source.message_id, work)
             if path:
                 return path
+        if source.file_size > 20 * MIB or source.file_id:
+            raise MediaError("Telegram cloud processing limit.", "size", reason="TELEGRAM_PROCESS_LIMIT")
         raise MediaError(self.t(user, "last"), "no_source")
 
     async def handle_link(self, user: int, url: str, work: Path, audio: bool = False) -> None:
@@ -569,8 +613,7 @@ class Bot:
                                   allowed=self.allowed_domains, audio=audio)
         if audio:
             converted = await convert_media(path, work, "audio", self.max_bytes, self.timeout)
-            await self.send_file(user, converted)
-            self.remember_path(user, path, Source(time.time(), kind="audio"))
+            await self.publish_media(user, converted, work)
         else:
             await self.publish_media(user, path, work)
 
@@ -631,6 +674,9 @@ class Bot:
         except OSError:
             LOG.warning("Cannot write diagnostics")
         if self.archive_ready and (count == 1 or count & (count - 1) == 0):
+            if self.bot_id and not await self.check_archive(self.bot_id):
+                self.archive_ready = False
+                return
             try:
                 import html
                 summary = self.error_summary(item)
@@ -650,16 +696,18 @@ class Bot:
         try:
             await progress.open(queued=self.slot.locked())
             async with self.slot:
+                if self.archive and self.bot_id:
+                    self.archive_ready = await self.check_archive(self.bot_id)
                 await progress.update("working", 0, force=True)
                 token = PROGRESS.set(progress.update)
                 try:
-                    if shutil.disk_usage(self.work).free < 4 * self.max_bytes + 32 * MIB:
+                    if service not in {"telegram_file"} and request not in {"t.me", "telegram.me", "www.t.me", "resolve", "privatepost"} and shutil.disk_usage(self.work).free < 4 * self.max_bytes + 32 * MIB:
                         raise MediaError("Disk joyi yetarli emas.", "disk")
                     with tempfile.TemporaryDirectory(prefix="job-", dir=self.work) as name:
                         await asyncio.wait_for(func(Path(name)), timeout=self.timeout + 30)
                 finally:
                     PROGRESS.reset(token)
-            await self.tell(user, self.t(user, "done"), keyboard=True, post=bool(self.last.get(user) and self.last[user].kind == "video"))
+            await self.tell(user, self.t(user, "done"), keyboard=True, post=bool(self.last.get(user) and self.last[user].kind in {"video", "audio"}))
         except asyncio.CancelledError:
             await self.tell(user, self.t(user, "cancel"), keyboard=True)
         except Exception as exc:
@@ -693,31 +741,23 @@ class Bot:
         task.add_done_callback(finished)
 
     async def accept_attachment(self, user: int, message: dict, source: Source, work: Path) -> None:
-        if source.kind == "audio":
-            self.remember(user, source)
-            return
-        if source.file_size <= min(self.max_bytes, 20 * MIB):
-            path = await self.get_bot_file(source, work)
-            await self.publish_media(user, path, work)
-            return
-        # Bot API cannot fetch files over 20 MB. Preserve the original source
-        # and archive it server-side without pretending conversion succeeded.
+        if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post"):
+            raise MediaError("Protected file.", "protected")
         if self.archive_ready:
-            copied = await self.api("copyMessage", {"chat_id": self.archive, "from_chat_id": user,
-                                    "message_id": message["message_id"]})
+            archive = self.archive
+            copied = await self.api("copyMessage", {"chat_id": archive, "from_chat_id": user,
+                                     "message_id": message["message_id"]})
             source.archive_message = int(copied["message_id"])
-            source.peer = self.archive
+            source.peer = archive
             source.message_id = source.archive_message
-            self.remember(user, source)
-            if source.file_size <= self.max_bytes and self.api_id and self.api_hash and self.session_string:
-                path = await self.read_tg(user, self.archive, source.archive_message, work)
-                if path:
-                    await self.publish_media(user, path, work)
-                    return
-            await self.api("copyMessage", {"chat_id": user, "from_chat_id": self.archive,
+            await self.api("copyMessage", {"chat_id": user, "from_chat_id": archive,
                                            "message_id": source.archive_message})
+        else:
+            source.peer = user
+            source.message_id = int(message["message_id"])
+            if user == self.admin:
+                await self.tell(user, UI[self.language(user)]["archive_missing"])
         self.remember(user, source)
-        raise MediaError("Original saqlandi, konvertatsiya cheklangan.", "original_only")
 
     async def handle_callback(self, callback: dict) -> None:
         user = int(callback["from"]["id"])
@@ -756,7 +796,24 @@ class Bot:
         command = command.split("@")[0].lower()
         self.purge_cache()
 
+        if message.get("chat_shared"):
+            await self.select_archive(user, message["chat_shared"])
+            return
         name = (message.get("from") or {}).get("first_name", "")
+        ui = UI[self.language(user)]
+        if any(text == entry["help"] for entry in UI.values()):
+            await self.tell(user, ui["help_text"], keyboard=True)
+            return
+        if any(text == entry["actions"] for entry in UI.values()):
+            if self.last.get(user) and self.last[user].kind in {"video", "audio"}:
+                await self.tell(user, self.t(user, "received"), keyboard=True, post=True)
+            else:
+                await self.tell(user, self.t(user, "last"), keyboard=True)
+            return
+        if any(text == entry["status"] for entry in UI.values()):
+            command = "/status"
+        elif any(text == entry["errors"] for entry in UI.values()):
+            command = "/errors"
         if command == "/start":
             if str(user) not in self.languages:
                 await self.choose_language(user)
@@ -784,6 +841,8 @@ class Bot:
         if command in {"/admin", "/status", "/errors"}:
             if self.admin and user == self.admin:
                 if command == "/errors":
+                    if not self.errors:
+                        await self.tell(user, {"kaa":"✅ Qátelik joq.","uz":"✅ Xatolik yo‘q.","ru":"✅ Ошибок нет."}[self.language(user)], keyboard=True)
                     for item in sorted(self.errors.values(), key=lambda e:e.get("time", 0), reverse=True)[:5]:
                         await self.tell(user, self.error_summary(item))
                 else:
@@ -805,16 +864,14 @@ class Bot:
         if user in self.active_downloads:
             await self.tell(user, self.t(user, "busy"))
             return
-        for field, extension in [("video", ".mp4"), ("audio", ".mp3"), ("video_note", ".mp4"),
-                                 ("voice", ".ogg"), ("animation", ".mp4"), ("document", ".bin")]:
-            attachment = message.get(field)
-            if attachment and attachment.get("file_id"):
-                if message.get("has_protected_content") or message.get("paid_media") or attachment.get("ttl_seconds") or message.get("is_from_offline") and message.get("is_paid_post"):
-                    await self.tell(user, error_text(self.language(user), "protected"))
-                    return
-                source = self.source_from_message(message, kind="audio" if field in {"audio", "voice"} else "video")
-                await self.start_job(user, lambda work: self.accept_attachment(user, message, source, work), "telegram_file")
+        source = self.source_from_message(message)
+        if source.file_id:
+            attachment = next((message[field] for field in ("video", "audio", "video_note", "voice", "animation", "document", "sticker") if message.get(field)), {})
+            if message.get("has_protected_content") or message.get("paid_media") or message.get("is_paid_post") or message.get("ttl_seconds") or attachment.get("ttl_seconds"):
+                await self.tell(user, error_text(self.language(user), "protected"))
                 return
+            await self.start_job(user, lambda work: self.accept_attachment(user, message, source, work), "telegram_file")
+            return
         for kind, index in [("audio", 0), ("note", 1), ("recognize", 2)]:
             if command == "/" + kind or any(text == labels[index] for labels in BUTTONS.values()):
                 url = extract_url(suffix) if kind == "audio" else None
@@ -836,18 +893,20 @@ class Bot:
         LOG.info("Bot started: @%s; one heavy job, %d MB / %dp; JS=%s; recognition=%s; Telegram session=%s", identity.get("username"),
                  self.max_bytes // MIB, self.height, bool(node_runtime()),
                  importlib.util.find_spec("shazamio") is not None, bool(self.api_id and self.api_hash and self.session_string))
-        self.archive_ready = await self.check_archive(int(identity["id"]))
+        self.bot_id = int(identity["id"])
+        self.archive_ready = await self.check_archive(self.bot_id)
         LOG.info("Archive configured=%s, private channel posting ready=%s", bool(self.archive), self.archive_ready)
         await self.api("deleteWebhook", {"drop_pending_updates": False})
-        await self.api("setMyCommands", {"commands": [
-            {"command": "menu", "description": "Bosh menyu / Главное меню"},
-            {"command": "start", "description": "SkachatQr"},
-            {"command": "audio", "description": "Extract audio / Audio olish"},
-            {"command": "note", "description": "Video message / Video xabar"},
-            {"command": "recognize", "description": "Identify song / Qo‘shiqni tanish"},
-            {"command": "language", "description": "Til / Язык"},
-            {"command": "cancel", "description": "Cancel / Bekor qilish"},
-        ]})
+        # Commands remain functional when typed, but are no longer advertised.
+        for scope in ({"type": "default"}, {"type": "all_private_chats"}):
+            for language in (None, "uz", "ru", "kaa"):
+                try:
+                    payload = {"scope": scope}
+                    if language:
+                        payload["language_code"] = language
+                    await self.api("deleteMyCommands", payload)
+                except TelegramError:
+                    pass
         offset = 0
         try:
             while True:
