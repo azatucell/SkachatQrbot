@@ -58,7 +58,7 @@ LANG = {
         "last": "Aldın video yamasa audio jiberiń, yamasa siltemeden media júkleń.",
         "cancel": "❌ Biykar etildi.",
         "none": "Házir aktiv júklew joq.",
-        "language": "Til tańlań: /kaa /uz /ru",
+        "language": "Til tańlań.",
         "error": "Media tayarlanbadı. Silteme yamasa fayldı tekseriń.",
         "recognized": "🎵 Qosıq: {title}\n🎙 {artist}",
         "notfound": "Qosıqtı anıqlap bolmadı.",
@@ -72,7 +72,7 @@ LANG = {
         "last": "Avval video yoki audio yuboring yoki havoladan media yuklang.",
         "cancel": "❌ Bekor qilindi.",
         "none": "Faol yuklash yo‘q.",
-        "language": "Tilni tanlang: /kaa /uz /ru",
+        "language": "Tilni tanlang.",
         "error": "Media tayyorlanmadi. Havola yoki faylni tekshiring.",
         "recognized": "🎵 Qo‘shiq: {title}\n🎙 {artist}",
         "notfound": "Qo‘shiq aniqlanmadi.",
@@ -86,7 +86,7 @@ LANG = {
         "last": "Сначала отправьте видео/аудио или загрузите медиа по ссылке.",
         "cancel": "❌ Отменено.",
         "none": "Нет активных загрузок.",
-        "language": "Выберите язык: /kaa /uz /ru",
+        "language": "Выберите язык.",
         "error": "Не удалось обработать медиа. Проверьте ссылку или файл.",
         "recognized": "🎵 Песня: {title}\n🎙 {artist}",
         "notfound": "Песня не найдена.",
@@ -209,6 +209,7 @@ class Bot(OfficeMixin):
         self.last: dict[int, Source] = {}
         self.active_downloads: dict[int, asyncio.Task] = {}
         self.progress_tokens = {}
+        self.song_choices = {}
         self.archive_issue = "ARCHIVE_NOT_SELECTED"
         self.slot = asyncio.Semaphore(1)
         self.archive_ready = False
@@ -716,16 +717,64 @@ class Bot(OfficeMixin):
                           work, self.max_bytes * 3, min(self.timeout, 120))
         data = read_json(result)
         matches = data.get("matches") or ([data] if data.get("title") else [])
-        if not matches:
-            await self.tell(user, self.t(user, "notfound"))
-        else:
-            lines, links = [], []
-            for item in matches[:5]:
-                lines.append(self.t(user, "recognized").format(title=str(item["title"])[:160], artist=str(item.get("artist", ""))[:160]))
-                url = item.get("url") or ""
-                if url.startswith("https://www.shazam.com/") or url.startswith("https://shazam.com/"):
-                    links.append([{"text": str(item["title"])[:50] + " · Shazam", "url": url}])
-            await self.tell(user, "\n\n".join(lines), markup={"inline_keyboard": links} if links else None)
+        await self.show_song_choices(user,matches)
+
+    @staticmethod
+    def official_song_url(value):
+        try:
+            url=urlsplit(str(value or ""))
+            if (url.scheme=="https" and url.hostname in {"www.shazam.com","shazam.com","music.apple.com","itunes.apple.com"}
+                    and not url.username and not url.password and url.port in (None,443) and url.path not in ("","/")):
+                return url.geturl()[:1000]
+        except ValueError:
+            pass
+        return ""
+
+    async def show_song_choices(self,user,matches):
+        # Expire old tokens and cap memory. Choices are bound to their sender.
+        now=time.monotonic()
+        self.song_choices={uid:entry for uid,entry in self.song_choices.items() if entry[1]>now}
+        self.song_choices.pop(user,None)
+        items=[]
+        for raw in matches:
+            if not isinstance(raw,dict) or not str(raw.get("title") or "").strip():
+                continue
+            item={"title":str(raw["title"]).strip()[:160],"artist":str(raw.get("artist") or "").strip()[:160],
+                  "album":str(raw.get("album") or "").strip()[:100],"url":self.official_song_url(raw.get("url")),
+                  "origin":"related" if raw.get("origin")=="related" else "recognized"}
+            if item not in items:items.append(item)
+            if len(items)==5:break
+        if not items:
+            await self.tell(user,self.t(user,"notfound"))
+            return
+        token=uuid.uuid4().hex[:12]
+        if len(self.song_choices)>=1000:self.song_choices.pop(next(iter(self.song_choices)))
+        self.song_choices[user]=(token,now+900,items)
+        l=lambda key:self.office_label(user,key)
+        lines=[l("song_title")]
+        for i,item in enumerate(items,1):
+            line=f'{i}. {item["title"]} — {item["artist"]}'
+            if item["origin"]=="related":
+                line+=f' ({l("song_related")}'+(f' · {item["album"]}' if item["album"] else "")+")"
+            lines.append(line)
+        lines.append(l("song_select"))
+        await self.tell(user,"\n\n".join(lines),markup={"inline_keyboard":[[
+            {"text":str(i+1),"callback_data":f"song:{token}:{i}"} for i in range(len(items))]]})
+
+    async def select_song(self,user,data):
+        parts=data.split(":")
+        entry=self.song_choices.get(user)
+        if len(parts)!=3 or not entry or entry[0]!=parts[1] or entry[1]<=time.monotonic() or not parts[2].isdigit():
+            return
+        index=int(parts[2])
+        if not 0<=index<len(entry[2]):return
+        if not await self.subscription_allowed(user):return
+        item=entry[2][index]
+        text=f'🎵 {item["title"]}\n{item["artist"]}'
+        if item["album"]:text+="\n"+item["album"]
+        url=item["url"]
+        await self.tell(user,text if url else text+"\n\n"+self.office_label(user,"song_no_link"),
+                        markup={"inline_keyboard":[[{"text":self.office_label(user,"song_listen"),"url":url}]]} if url else None)
 
     async def record_error(self, user: int, service: str, exc: BaseException, request: str = "") -> None:
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
@@ -861,10 +910,15 @@ class Bot(OfficeMixin):
             await self.api("answerCallbackQuery", {"callback_query_id": callback["id"]})
         except Exception:
             pass
-        if data.startswith("lang:") and data[5:] in LANG:
+        if data.startswith("lang:") and data[5:] in LANG and str(user) not in self.languages:
             self.languages[str(user)] = data[5:]
             atomic_json(self.languages_path, self.languages)
             await self.welcome(user, callback["from"].get("first_name", ""))
+        elif data.startswith("song:"):
+            chat=(callback.get("message") or {}).get("chat") or {}
+            if chat and (chat.get("type") != "private" or chat.get("id") != user):
+                return
+            await self.select_song(user,data)
         elif data.startswith("cancel:"):
             # Old or other-chat progress buttons must never cancel a new job.
             task=self.active_downloads.get(user)
@@ -945,6 +999,24 @@ class Bot(OfficeMixin):
         elif text:
             await self.show_screen(user,"main")
 
+    async def clear_bot_commands(self):
+        scopes=[{"type":kind} for kind in ("default","all_private_chats","all_group_chats","all_chat_administrators")]
+        users={int(uid) for uid in list(self.languages)[:100] if str(uid).isdigit()}
+        if self.admin:users.add(self.admin)
+        scopes.extend({"type":"chat","chat_id":uid} for uid in sorted(users))
+        async def clear(scope):
+            for language in (None,"uz","ru","en","kk","kaa"):
+                try:
+                    payload={"scope":scope}
+                    if language:payload["language_code"]=language
+                    await self.api("deleteMyCommands",payload,timeout=8)
+                except Exception:
+                    pass
+        # Keep startup inexpensive on larger deployments.
+        for i in range(0,len(scopes),8):
+            await asyncio.gather(*(clear(scope) for scope in scopes[i:i+8]))
+        LOG.info("Telegram command lists cleared")
+
     async def poll(self) -> None:
         identity = await self.api("getMe")
         from media import node_runtime
@@ -956,16 +1028,7 @@ class Bot(OfficeMixin):
         self.archive_ready = await self.check_archive(self.bot_id)
         LOG.info("Archive configured=%s, private channel posting ready=%s", bool(self.archive), self.archive_ready)
         await self.api("deleteWebhook", {"drop_pending_updates": False})
-        # Commands remain functional when typed, but are no longer advertised.
-        for scope in ({"type": "default"}, {"type": "all_private_chats"}):
-            for language in (None, "uz", "ru", "kaa"):
-                try:
-                    payload = {"scope": scope}
-                    if language:
-                        payload["language_code"] = language
-                    await self.api("deleteMyCommands", payload)
-                except TelegramError:
-                    pass
+        await self.clear_bot_commands()
         offset = 0
         try:
             while True:

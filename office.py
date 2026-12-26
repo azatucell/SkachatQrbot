@@ -51,7 +51,22 @@ def channel_from_message(message):
         candidate=str(old.get("id","")) if old.get("type")=="channel" else str(message.get("text","")).strip()
     return candidate if re.fullmatch(r"-100[0-9]{1,13}",candidate) else ""
 
-LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
+LEGACY_MAIN = {v[k]: k for v in LABELS.values() for k in ("save","extra","help","admin")}
+for lang, labels in {
+ "kaa": {"save":"Save","extra":"Qosımsha xızmetler","help":"Járdem","admin":"Admin panel",
+         "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — basqa saytlardan júklew.\n\nAudio ajıratıw, domalaq video hám Shazam — qosıqtı tanıw.\nSilteme yamasa media jiberiń.",
+         "song_title":"🎵 Tabılǵan qosıqlar","song_related":"Basqa variant","song_select":"Qosıqtı tańlań.","song_listen":"Rásmiy muzikada ashıw","song_no_link":"Rásmiy silteme tabılmadı.","song_expired":"Bul tańlaw eskirgen. Qosıqtı qayta tanıń."},
+ "uz": {"save":"Save","extra":"Qo‘shimcha xizmatlar","help":"Yordam","admin":"Admin panel",
+        "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — boshqa saytlardan yuklash.\n\nAudio ajratish, dumaloq video va Shazam — qo‘shiqni tanish.\nHavola yoki media yuboring.",
+        "song_title":"🎵 Topilgan qo‘shiqlar","song_related":"Boshqa variant","song_select":"Qo‘shiqni tanlang.","song_listen":"Rasmiy musiqa sahifasi","song_no_link":"Rasmiy havola topilmadi.","song_expired":"Bu tanlov eskirgan. Qo‘shiqni qayta aniqlang."},
+ "ru": {"save":"Save","extra":"Доп. услуги","help":"Помощь","admin":"Админ-панель",
+        "save_intro":"Save\n\nInstagram · TikTok · YouTube · Telegram\nSuper Download — загрузка с других сайтов.\n\nИзвлечение аудио, круглое видео и Shazam — поиск музыки.\nОтправьте ссылку или медиа.",
+        "song_title":"🎵 Найденные песни","song_related":"Другой вариант","song_select":"Выберите песню.","song_listen":"Официальная страница музыки","song_no_link":"Официальная ссылка не найдена.","song_expired":"Этот выбор устарел. Распознайте песню снова."}
+}.items(): LABELS[lang].update(labels)
+
+LANG_CHOICES = {"O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
+LANG_INPUT = {**LANG_CHOICES, "🇺🇿 O‘zbekcha":"uz"}
+RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
 ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual"}
 
@@ -173,14 +188,14 @@ class OfficeMixin:
         if screen in ADMIN_SCREENS and not self.is_admin(user):
             screen="main"
         if screen=="main":
-            rows=[[l("save")],[l("extra")],[l("help"),d]]
+            rows=[[l("save"),l("extra"),l("help")]]
             if self.is_admin(user):rows.append([l("admin")])
         elif screen=="save":
-            rows=[["Instagram","TikTok"],["YouTube","Telegram"],[l("super")]]
-        elif screen in {"extra","result"}:
-            rows=[[c],[b,a]] if screen=="extra" or (source and source.kind=="video") else [[c]] if source and source.kind=="audio" else []
-            if screen=="extra":
-                rows += [[name] for name in self.office_settings["services"]]
+            rows=[["Instagram","TikTok"],["YouTube","Telegram"],[l("super")],[c],[b,a]]
+        elif screen=="extra":
+            rows=[[name] for name in self.office_settings["services"]]
+        elif screen=="result":
+            rows=[[c],[b,a]] if source and source.kind=="video" else [[c]] if source and source.kind=="audio" else []
         elif screen=="language":
             rows=[[name] for name in LANG_CHOICES]
         elif screen=="admin":
@@ -197,7 +212,7 @@ class OfficeMixin:
             rows=[[l("check_sub")]]
         else:
             rows=[]
-        if screen!="main":rows.append([back])
+        if screen not in {"main","language"}:rows.append([back])
         return {"keyboard":[[{"text":x} if isinstance(x,str) else x for x in row] for row in rows],"resize_keyboard":True,"is_persistent":True}
 
     async def delete_ui_message(self,user,mid):
@@ -215,8 +230,8 @@ class OfficeMixin:
         if screen in ADMIN_SCREENS and not self.is_admin(user):screen="main"
         l=lambda k:self.office_label(user,k)
         if text is None:
-            text={"main":l("intro"),"save":l("pick"),"extra":l("pick"),"result":self.t(user,"done"),
-                  "language":"Til / Til tańlań / Язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
+            text={"main":l("intro"),"save":l("save_intro"),"extra":l("extra"),"result":self.t(user,"done"),
+                  "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
                   "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
                   "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else self.archive_hint(user)),
@@ -285,7 +300,21 @@ class OfficeMixin:
             await self.select_subscription(user,shared)
             return True
         if message.get("chat_shared"):return False
-        if screen in {"archive_manual","subscription_manual"} and self.is_admin(user) and text!=self.t(user,"menu") and command not in {"/start","/menu","/admin"}:
+        selected=LANG_INPUT.get(text)
+        if str(user) not in self.languages:
+            if selected:
+                self.languages[str(user)]=selected
+                self._office_save(self.languages_path,self.languages)
+                await self.delete_ui_message(user,message.get("message_id"))
+                await self.show_screen(user,"main",greet=True)
+            else:
+                await self.show_screen(user,"language",greet=True)
+            return True
+        if message.get("text") and (command in RETIRED_COMMANDS or selected or text in {b[3] for b in self._office_buttons.values()}):
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.show_screen(user,"main")
+            return True
+        if screen in {"archive_manual","subscription_manual"} and self.is_admin(user) and text!=self.t(user,"menu") and command not in {"/start","/menu"}:
             candidate=channel_from_message(message)
             if not candidate:
                 await self.show_screen(user,screen,self.office_label(user,"manual_prompt"));return True
@@ -299,24 +328,14 @@ class OfficeMixin:
             if str(user) not in self.languages:await self.show_screen(user,"language",greet=True)
             else:await self.show_screen(user,"main",greet=command=="/start")
             return True
-        if command in {"/lang","/language"} or text in {b[3] for b in self._office_buttons.values()}:
-            await self.delete_ui_message(user,message.get("message_id"))
-            await self.show_screen(user,"language")
-            return True
-        selected=LANG_CHOICES.get(text) or (command[1:] if command in {"/kaa","/uz","/ru"} else None)
-        if selected:
-            self.languages[str(user)]=selected
-            self._office_save(self.languages_path,self.languages)
-            await self.delete_ui_message(user,message.get("message_id"))
-            await self.show_screen(user,"main",greet=True)
-            return True
         # Only textual messages may be menu presses; never delete user media.
         if not message.get("text"):
             return False
         keys={v[k]:k for v in LABELS.values() for k in ("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors","manual")}
+        keys={**LEGACY_MAIN,**keys}
         action=keys.get(text)
-        if command in {"/admin","/status","/errors","/help"}:
-            action={"/admin":"admin","/status":"status","/errors":"errors","/help":"help"}[command]
+        if command in {"/status","/errors","/help"}:
+            action={"/status":"status","/errors":"errors","/help":"help"}[command]
         if action or text in PLATFORMS:
             await self.delete_ui_message(user,message.get("message_id"))
             if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors","manual"} and not self.is_admin(user):

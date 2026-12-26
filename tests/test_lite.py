@@ -232,8 +232,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
             self.assertTrue(any("request_chat" in b for row in bot.office_keyboard(9,"archive")["keyboard"] for b in row))
-            self.assertEqual(len(bot.keyboard(9)["keyboard"]),4)
-            self.assertEqual(len(bot.keyboard(8)["keyboard"]),3)
+            self.assertEqual(len(bot.keyboard(9)["keyboard"]),2)
+            self.assertEqual(len(bot.keyboard(8)["keyboard"]),1)
 
     async def test_attachment_one_gib_uses_only_native_copy(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -317,6 +317,70 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle({"callback_query":{"id":"x","from":{"id":3,"first_name":"Test"},"data":"lang:ru"}})
             self.assertEqual(Bot(None).language(3),"ru")
 
+    async def test_first_language_locked_and_save_empty_extra(self):
+        from office import LANG_CHOICES
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        }, clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":35})
+            async def press(text):
+                await bot.handle({"message":{"chat":{"id":9,"type":"private"},"message_id":12,"text":text}})
+            await press("/start")
+            self.assertEqual(bot.office_screens[9],"language")
+            self.assertEqual(len(bot.office_keyboard(9,"language")["keyboard"]),3)
+            await press("O‘zbekcha")
+            self.assertEqual(Bot(None).language(9),"uz")
+            for cmd in ("/language","/goal","/signalstats","/debug","/admin","Русский","🌐 Til"):
+                await press(cmd)
+                self.assertEqual(bot.office_screens[9],"main")
+                self.assertEqual(bot.language(9),"uz")
+            await bot.handle_callback({"id":"x","from":{"id":9},"data":"lang:ru"})
+            self.assertEqual(Bot(None).language(9),"uz")
+            self.assertEqual([[b["text"] for b in row] for row in bot.office_keyboard(9,"main")["keyboard"]],
+              [["Save","Qo‘shimcha xizmatlar","Yordam"],["Admin panel"]])
+            await press("Save")
+            self.assertEqual(bot.office_screens[9],"save")
+            keys=[b["text"] for row in bot.office_keyboard(9,"save")["keyboard"] for b in row]
+            self.assertIn("Instagram",keys);self.assertIn("🎵 Qo‘shiqni tanish",keys)
+            self.assertIn("🎥 Dumaloq video",keys);self.assertIn("🎧 Audio ajratish",keys)
+            self.assertIn("Shazam",bot.office_label(9,"save_intro"))
+            await press("Qo‘shimcha xizmatlar")
+            self.assertEqual(bot.office_screens[9],"extra")
+            self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.t(9,"menu")}]])
+
+    async def test_numbered_song_selection_is_private(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        }, clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":35})
+            matches=[{"title":f"Test {i}","artist":"Test Artist","url":f"https://www.shazam.com/song/{i}"} for i in range(6)]
+            await bot.show_song_choices(9,matches)
+            markup=bot.api.await_args.args[1]["reply_markup"]["inline_keyboard"]
+            self.assertEqual([x["text"] for x in markup[0]],list("12345"))
+            data=markup[0][4]["callback_data"]
+            bot.api.reset_mock()
+            await bot.handle_callback({"id":"x","from":{"id":8},"data":data})
+            self.assertEqual(bot.api.await_count,1)
+            await bot.handle_callback({"id":"x","from":{"id":9},"data":data})
+            self.assertIn("Test 4",bot.api.await_args.args[1]["text"])
+            self.assertEqual(bot.api.await_args.args[1]["reply_markup"]["inline_keyboard"][0][0]["url"],"https://www.shazam.com/song/4")
+            await bot.show_song_choices(9,[matches[0]])
+            self.assertEqual(len(bot.api.await_args.args[1]["reply_markup"]["inline_keyboard"][0]),1)
+            self.assertEqual(bot.official_song_url("https://www.shazam.com.evil.test/song/x"),"")
+            self.assertEqual(bot.official_song_url("https://evil.test/song/x"),"")
+
+    async def test_recognizer_ranks_real_metadata(self):
+        from recognizer import recognize_matches
+        from types import SimpleNamespace
+        first={"track":{"title":"Example","subtitle":"Test Artist","url":"https://www.shazam.com/song/1"}}
+        other={"track":{"title":"Other","subtitle":"Test Artist"}}
+        related=[{"title":"Example (Live)","subtitle":"Test Artist","key":"123","sections":[{"metadata":[{"title":"Album","text":"Live"}]}],"url":"https://www.shazam.com/song/123"},
+                 {"trackName":"Unrelated","artistName":"Other Artist"}]
+        shazam=SimpleNamespace(recognize=AsyncMock(side_effect=[other,first,first]),search_tracks_via_itunes=AsyncMock(return_value=related))
+        found=await recognize_matches(shazam,["x","y","z"])
+        self.assertEqual([m["title"] for m in found],["Example","Other","Example (Live)"])
+        self.assertEqual(found[-1]["origin"],"related")
+
     async def test_office_main_admin_only_and_back(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
@@ -324,12 +388,14 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot=Bot(None)
             ordinary=[b["text"] for row in bot.office_keyboard(8,"main")["keyboard"] for b in row]
             admin=[b["text"] for row in bot.office_keyboard(9,"main")["keyboard"] for b in row]
-            self.assertEqual(ordinary[0],"📥 Save")
+            self.assertEqual(ordinary,["Save","Qosımsha xızmetler","Járdem"])
+            self.assertEqual(len(bot.office_keyboard(9,"main")["keyboard"]),2)
             self.assertNotIn(bot.office_label(8,"admin"),ordinary)
             self.assertIn(bot.office_label(9,"admin"),admin)
-            for screen in ("save","extra","support","language","waiting","admin","archive","subscription","services","stats","result"):
+            for screen in ("save","extra","support","waiting","admin","archive","subscription","services","stats","result"):
                 labels=[b["text"] for row in bot.office_keyboard(9,screen)["keyboard"] for b in row]
                 self.assertEqual(labels.count(bot.t(9,"menu")),1,screen)
+            bot.languages["8"]="kaa"
             bot.api=AsyncMock(return_value={"message_id":35})
             await bot.handle({"message":{"chat":{"id":8,"type":"private"},"from":{"id":8},"message_id":12,"text":bot.office_label(8,"admin")}})
             self.assertEqual(bot.office_screens[8],"main")
@@ -342,6 +408,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             mids=iter(range(35,42))
             async def mock_api(method,payload,**kwargs):
                 return {"message_id":next(mids)} if method=="sendMessage" else True
+            bot.languages["8"]="kaa"
             bot.api=AsyncMock(side_effect=mock_api)
             await bot.show_screen(8,"main")
             await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":12,"text":bot.office_label(8,"help")}})
@@ -380,6 +447,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
         }, clear=True):
             bot=Bot(None);bot.api=AsyncMock(return_value={})
+            bot.languages["9"]="kaa"
             bot.office_screens[9]="add_service"
             await bot.office_handle(9,{"text":"MP3 | audio"},"MP3 | audio","mp3")
             bot.track_success(8,"download","instagram.com")
@@ -440,6 +508,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(req["bot_administrator_rights"]["can_delete_messages"])
             self.assertEqual(channel_from_message({"forward_origin":{"type":"channel","chat":{"id":-10012345}}}),"-10012345")
             self.assertEqual(channel_from_message({"text":"-10012345"}),"-10012345")
+            bot.languages["9"]="kaa"
             bot.office_screens[9]="archive_manual"
             bot.select_archive=AsyncMock()
             bot.api=AsyncMock()
