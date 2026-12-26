@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import aiohttp
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from media import (
     AUDIO_EXT, DEFAULT_DOMAINS, MIB, MediaError, VIDEO_EXT, checked_file, convert_media,
@@ -71,6 +71,10 @@ LANG = {
 }
 
 
+class ConfigurationError(Exception):
+    """Static, safe-to-log startup configuration errors (never include values)."""
+
+
 class TelegramError(Exception):
     def __init__(self, code: int, detail: str):
         self.code = code
@@ -90,8 +94,8 @@ def choose_data_dir() -> Path:
                 return candidate.resolve()
         except OSError:
             if env:
-                raise
-    raise RuntimeError("Writable SKACHATQR_DATA_DIR required")
+                break
+    raise ConfigurationError("DATA_DIR_NOT_WRITABLE: Set SKACHATQR_DATA_DIR to a writable folder, or leave it blank.")
 
 
 def read_json(path: Path) -> dict:
@@ -122,15 +126,29 @@ class Source:
 class Bot:
     def __init__(self, session: aiohttp.ClientSession):
         self.session = session
-        self.token = os.getenv("BOT_TOKEN", "").strip()
-        if not self.token or ":" not in self.token:
-            raise RuntimeError("BOT_TOKEN required")
-        self.admin = int(os.getenv("ADMIN_ID", "") or "0")
-        self.api_id = int(os.getenv("API_ID", "") or "0")
+        self.token = next((os.getenv(key, "").strip()
+                           for key in ("BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "TOKEN")
+                           if os.getenv(key, "").strip()), "")
+        if not self.token:
+            raise ConfigurationError("BOT_TOKEN_MISSING: Create /home/container/.env with BOT_TOKEN=<BotFather token>, or set the BOT_TOKEN environment variable.")
+        bot_id, sep, secret = self.token.partition(":")
+        if not sep or not bot_id.isdigit() or not secret or any(c.isspace() for c in self.token):
+            raise ConfigurationError("BOT_TOKEN_INVALID: Use the full BotFather token (number:secret). Never print or share the token.")
+        try:
+            self.admin = int(os.getenv("ADMIN_ID", "") or "0")
+        except ValueError:
+            raise ConfigurationError("ADMIN_ID_INVALID: Use a numeric Telegram user ID or leave ADMIN_ID blank.") from None
+        try:
+            self.api_id = int(os.getenv("API_ID", "") or "0")
+        except ValueError:
+            raise ConfigurationError("API_ID_INVALID: Use a numeric Telegram API ID or leave API_ID blank.") from None
         self.api_hash = os.getenv("API_HASH", "").strip()
         self.session_string = os.getenv("SESSION_STRING", "").strip()
         self.archive = os.getenv("ARCHIVE_CHANNEL_ID", "").strip()
-        self.private_users = {int(x.strip()) for x in os.getenv("ALLOWED_TELEGRAM_USERS", "").split(",") if x.strip()}
+        try:
+            self.private_users = {int(x.strip()) for x in os.getenv("ALLOWED_TELEGRAM_USERS", "").split(",") if x.strip()}
+        except ValueError:
+            raise ConfigurationError("ALLOWED_TELEGRAM_USERS_INVALID: Use comma-separated numeric IDs or leave it blank.") from None
         if self.admin:
             self.private_users.add(self.admin)
         self.max_bytes = env_int("MAX_MEDIA_MB", 45, 1, 48) * MIB
@@ -516,8 +534,16 @@ class Bot:
                 await asyncio.gather(self.task, return_exceptions=True)
 
 
+def load_configuration(path: Path) -> None:
+    # A hosting panel may expose an empty variable; allow the private .env file
+    # to supply missing values without overriding a nonempty panel variable.
+    for key, value in dotenv_values(path).items():
+        if value is not None and not os.getenv(key, "").strip():
+            os.environ[key] = value
+
+
 async def main() -> None:
-    load_dotenv(ROOT / ".env")
+    load_configuration(ROOT / ".env")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     # Limit connections and avoid a second Telegram service on the host.
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=5, limit_per_host=4)) as session:
@@ -530,6 +556,24 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         pass
+    except ConfigurationError as exc:
+        LOG.error("Configuration failed: %s", exc)
+        sys.exit(1)
+    except MediaError as exc:
+        LOG.error("Configuration limits invalid: %s", exc)
+        sys.exit(1)
+    except TelegramError as exc:
+        if exc.code == 401 or exc.code == 404:
+            LOG.error("TELEGRAM_TOKEN_REJECTED: Check or regenerate your BotFather token.")
+        elif exc.code == 409:
+            LOG.error("TELEGRAM_CONFLICT: Stop the other bot instance and restart this server.")
+        else:
+            LOG.error("TELEGRAM_STARTUP_ERROR: Telegram API returned HTTP/API status %d.", exc.code)
+        sys.exit(1)
+    except OSError:
+        LOG.error("HOST_STORAGE_OR_NETWORK_ERROR: Check writable storage and Telegram network connectivity.")
+        sys.exit(1)
     except Exception as exc:
+        # Never print arbitrary exception details: URLs and secrets can appear in them.
         LOG.error("Startup failed: %s. Check required env vars, token and network.", type(exc).__name__)
         sys.exit(1)

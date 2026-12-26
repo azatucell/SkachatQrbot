@@ -11,11 +11,33 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from main import Bot, Source
+from main import Bot, Source, ConfigurationError, load_configuration
 from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url,
 )
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_missing_token_message(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ConfigurationError, "BOT_TOKEN_MISSING"):
+                Bot(None)
+
+    def test_invalid_token_message_does_not_expose_input(self):
+        with patch.dict(os.environ, {"BOT_TOKEN": "my-private-invalid-value"}, clear=True):
+            with self.assertRaises(ConfigurationError) as caught:
+                Bot(None)
+            self.assertIn("BOT_TOKEN_INVALID", str(caught.exception))
+            self.assertNotIn("my-private-invalid-value", str(caught.exception))
+
+    def test_empty_host_environment_falls_back_to_dotenv(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"BOT_TOKEN": "", "ADMIN_ID": "42"}, clear=True):
+            path = Path(folder) / ".env"
+            path.write_text("BOT_TOKEN=12345:fake-token\nADMIN_ID=33\n")
+            load_configuration(path)
+            self.assertEqual(os.environ["BOT_TOKEN"], "12345:fake-token")
+            self.assertEqual(os.environ["ADMIN_ID"], "42")
 
 
 class URLTests(unittest.TestCase):
