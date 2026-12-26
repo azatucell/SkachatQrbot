@@ -1,8 +1,8 @@
 .env
-*.session
-*.session-journal
+.venv/
 __pycache__/
 *.py[cod]
-.venv/
-venv/
-downloads/
+*.session
+*.session-journal
+data/
+*.tmp
