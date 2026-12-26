@@ -73,10 +73,23 @@ async def recognize_matches(shazam, paths):
     return ranked
 
 async def main():
-    paths=[sys.argv[1],*sys.argv[3:]]
-    matches=await recognize_matches(Shazam(),paths)
-    output={"matches":matches}
-    if matches:output.update(matches[0])
-    Path(sys.argv[2]).write_text(json.dumps(output,ensure_ascii=False),encoding="utf-8")
+    shazam=Shazam()
+    try:
+        if sys.argv[1]=="--track-info":
+            track_id=int(sys.argv[2])
+            if not 0<track_id<10**18:raise ValueError("Invalid public track ID")
+            info=track_info(await asyncio.wait_for(shazam.track_about(track_id),timeout=20))
+            # Return only descriptive metadata; no preview or audio URLs.
+            output={key:info[key] for key in ("title","artist","album")}
+            target=Path(sys.argv[3])
+        else:
+            paths=[sys.argv[1],*sys.argv[3:]]
+            matches=await recognize_matches(shazam,paths)
+            output={"matches":matches}
+            if matches:output.update(matches[0])
+            target=Path(sys.argv[2])
+        target.write_text(json.dumps(output,ensure_ascii=False),encoding="utf-8")
+    finally:
+        await shazam.close()
 if __name__=="__main__":
     asyncio.run(main())

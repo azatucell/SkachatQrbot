@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 LOG = logging.getLogger("skachatqr.office")
 SUB_REQUEST_ID = 73422
-GREETING = "Assalamu aleykum va rahmatulahu baraktu"
+GREETING = "Assalomu alaykum va rahmatullohi va barokatuh!"
 # Keys stay stable across three languages.
 LABELS = {
  "kaa": {
@@ -97,6 +97,18 @@ for lang,labels in {
 }.items():LABELS[lang].update(labels)
 MENU_KEYS=(*MENU_KEYS,"broadcast","maintenance","maintenance_on","maintenance_off")
 
+# Literary, localized UI copy. The traditional greeting remains unchanged across languages.
+for lang,labels in {
+ "kaa":{"intro":"Instagram, TikTok, YouTube, Telegram hám basqa saytlardan ruqsatlı media faylların júkleń. Videodan audio ajıratıw, domalaq video xabar tayarlaw hám qosıqtı anıqlaw xızmetleri bar. Silteme yamasa fayl jiberiń.",
+         "welcome_name":"Xosh keldińiz, {name}!","shazam_link":"Shazam siltemesi — qosıq hám atqarıwshı haqqında maǵlıwmat.","shazam_upload":"MP3 tayarlaw ushın ózińizdegi audio yamasa video fayldı jiberiń.","shazam_lookup_error":"Qosıq haqqında maǵlıwmat alınbadı. Siltemeni tekseriń.","telegram_session_help":"Bot bul kanalǵa kire almadı. Ruqsatlı jazbanı yamasa fayldı jiberiń."},
+ "uz":{"intro":"Instagram, TikTok, YouTube, Telegram va boshqa saytlardan ruxsatli media fayllarini yuklang. Videodan audio ajratish, dumaloq video xabar tayyorlash va qo‘shiqni aniqlash xizmatlari mavjud. Havola yoki fayl yuboring.",
+        "welcome_name":"Xush kelibsiz, {name}!","shazam_link":"Shazam havolasi — qo‘shiq nomi va ijrochisini aniqlash.","shazam_upload":"MP3 tayyorlash uchun o‘zingizdagi audio yoki video faylni yuboring.","shazam_lookup_error":"Qo‘shiq haqida ma’lumot olinmadi. Havolani tekshiring.","telegram_session_help":"Bot bu kanalga kira olmadi. Ruxsatli post yoki faylni yuboring."},
+ "ru":{"intro":"Загружайте доступные медиафайлы из Instagram, TikTok, YouTube, Telegram и других сайтов. Бот также извлекает аудио, создаёт круглые видеосообщения и распознаёт песни. Отправьте ссылку или файл.",
+        "welcome_name":"Добро пожаловать, {name}!","shazam_link":"Ссылка Shazam — название песни и исполнитель.","shazam_upload":"Для создания MP3 отправьте свой аудио- или видеофайл.","shazam_lookup_error":"Не удалось получить сведения о песне. Проверьте ссылку.","telegram_session_help":"У бота нет доступа к каналу. Отправьте доступную публикацию или файл."}
+}.items():
+    LABELS[lang].update(labels)
+    LABELS[lang]["save_intro"]+="\n\n🔎 "+labels["shazam_link"]+"\n🎧 "+labels["shazam_upload"]
+
 LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷🇺 Русский":"ru"}
 LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
 RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
@@ -171,6 +183,7 @@ class OfficeMixin:
         self.office_locks={}
         self.support_last = {}
         self.pending_tool = {}
+        self.pending_shazam_upload=set()
         self.broadcast_pending=None
         self.broadcast_task=None
 
@@ -374,13 +387,17 @@ class OfficeMixin:
                   "subscription":self.subscriber_admin_text(user)
                   }.get(screen,l("pick"))
         if greet:
-            text="🤝 <b>"+GREETING+"</b>\n\n"+html.escape(text)
+            name=self.stats.get("profiles",{}).get(str(user))
+            welcome=(html.escape(l("welcome_name").format(name=name))+"\n\n") if name and screen!="language" else ""
+            text="🤝 <b>"+html.escape(GREETING)+"</b>\n\n"+welcome+html.escape(text)
         async with self.office_locks.setdefault(user,asyncio.Lock()):
             previous=self.office_messages.get(user)
             msg=await self.tell(user,text,markup=markup or self.office_keyboard(user,screen),parse_mode="HTML" if greet or screen=="stats" and self.is_admin(user) else None)
             if msg is None:return
             self.office_screens[user]=screen
-            if screen!="waiting":self.pending_tool.pop(user,None)
+            if screen!="waiting":
+                self.pending_tool.pop(user,None)
+                self.pending_shazam_upload.discard(user)
             if isinstance(msg,dict) and isinstance(msg.get("message_id"),int):
                 self.office_messages[user]=msg["message_id"]
                 self.save_ui_messages()

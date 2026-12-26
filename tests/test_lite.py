@@ -313,7 +313,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle({"message":{"chat":{"id":3,"type":"private"},"text":"/start","from":{"first_name":"Test"}}})
             self.assertIn("keyboard",bot.api.await_args.args[1]["reply_markup"])
             self.assertEqual(bot.api.await_args.args[1]["parse_mode"],"HTML")
-            self.assertIn("<b>Assalamu aleykum va rahmatulahu baraktu</b>",bot.api.await_args.args[1]["text"])
+            self.assertIn("<b>Assalomu alaykum va rahmatullohi va barokatuh!</b>",bot.api.await_args.args[1]["text"])
             await bot.handle({"callback_query":{"id":"x","from":{"id":3,"first_name":"Test"},"data":"lang:ru"}})
             self.assertEqual(Bot(None).language(3),"ru")
 
@@ -496,6 +496,68 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                     await download_web("https://youtu.be/jNQXAC9IVRw",Path(folder),max_bytes=45*MIB,height=1080,seconds=900,timeout=60,allowed=("youtu.be","youtube.com"))
             self.assertEqual(exc.exception.public_ref,"jNQXAC9IVRw")
             worker.assert_awaited_once()
+
+    async def test_authorized_mtproto_native_archive_fallback(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import MagicMock
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+            "ARCHIVE_CHANNEL_ID":"-10099999999","API_ID":"123","API_HASH":"fake","SESSION_STRING":"fake",
+        },clear=True):
+            bot=Bot(None);bot.archive_ready=True
+            client=MagicMock()
+            chat=S(type="channel",username=None,has_protected_content=False)
+            media=S(file_size=1536*MIB,file_name="example.mp4",mime_type="video/mp4")
+            msg=S(chat=chat,video=media,has_protected_content=False)
+            client.get_chat=AsyncMock(return_value=chat)
+            client.get_chat_member=AsyncMock(return_value=S(status="member"))
+            client.get_messages=AsyncMock(return_value=msg)
+            client.forward_messages=AsyncMock(return_value=S(id=81))
+            client.download_media=AsyncMock()
+            context=MagicMock();context.__aenter__=AsyncMock(return_value=client);context.__aexit__=AsyncMock(return_value=False)
+            bot.user_client=MagicMock(return_value=context)
+            bot.api=AsyncMock(side_effect=[TelegramError(400,"chat not found"),{"message_id":82}])
+            await bot.telegram_link(9,-100123456789,7,Path(folder))
+            self.assertEqual(bot.last[9].file_size,1536*MIB)
+            self.assertEqual(bot.last[9].archive_message,81)
+            client.get_chat_member.assert_awaited_once_with(-100123456789,9)
+            client.forward_messages.assert_awaited_once_with(-10099999999,-100123456789,7)
+            client.download_media.assert_not_awaited()
+            self.assertEqual(bot.api.await_args.args[1]["from_chat_id"],bot.archive)
+            self.assertFalse(await bot.permitted_mtproto_archive(8,-100123456789,7))
+            chat.has_protected_content=True
+            client.forward_messages.reset_mock()
+            with self.assertRaises(MediaError) as err:
+                await bot.permitted_mtproto_archive(9,-100123456789,7)
+            self.assertEqual(err.exception.code,"protected")
+            client.forward_messages.assert_not_awaited()
+
+    async def test_shazam_link_metadata_and_no_external_audio(self):
+        from media import parse_shazam_track
+        url="https://www.shazam.com/track/914164882/yoring-b%C3%B6lay"
+        self.assertEqual(parse_shazam_track(url),914164882)
+        self.assertIsNone(parse_shazam_track("https://www.shazam.com.evil.test/track/123/a"))
+        self.assertIsNone(parse_shazam_track("https://www.shazam.com@evil.test/track/123/a"))
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.languages["9"]="uz";bot.api=AsyncMock(return_value={"message_id":35})
+            async def worker(args,work,*other,**kwargs):
+                import json
+                Path(args[-1]).write_text(json.dumps({"title":"Test track","artist":"Test artist"}))
+            with patch("main.run_bounded",side_effect=worker) as run,patch("main.download_web",new=AsyncMock()) as download:
+                await bot.lookup_shazam_track(9,914164882,Path(folder))
+                self.assertIn("--track-info",run.await_args.args[0])
+                self.assertIn("Test track",bot.api.await_args.args[1]["text"])
+                download.assert_not_awaited()
+            bot.start_job=AsyncMock()
+            await bot.handle({"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":url}})
+            self.assertEqual(bot.start_job.await_args.args[2],"shazam_lookup")
+            bot.pending_shazam_upload.add(9)
+            await bot.handle({"message":{"chat":{"type":"private","id":9},"from":{"id":9},"message_id":20,
+                                           "video":{"file_id":"user-owned","file_size":10}}})
+            self.assertNotIn(9,bot.pending_shazam_upload)
+            self.assertEqual(bot.start_job.await_args.args[2],"telegram_file")
 
     async def test_native_large_video_archive_transfer_and_progress(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{

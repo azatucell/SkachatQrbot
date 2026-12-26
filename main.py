@@ -22,7 +22,7 @@ from dotenv import dotenv_values
 from media import (
     AUDIO_EXT, DEFAULT_DOMAINS, MIB, MediaError, VIDEO_EXT, checked_file, convert_media,
     download_web, env_int, extract_url, parse_telegram, run_bounded, PROGRESS, report_progress,
-    ensure_iphone_video, probe_media, duration_of, public_instagram_ref, normalize_platform_url,
+    ensure_iphone_video, probe_media, duration_of, public_instagram_ref, normalize_platform_url, parse_shazam_track,
 )
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
@@ -615,9 +615,68 @@ class Bot(OfficeMixin):
                 raise MediaError("Telegram fayli to‘liq olinmadi.", "invalid_media")
             return result
 
+    def mtproto_archive_available(self,user):
+        return bool(user in self.private_users and self.archive_ready and self.archive
+                    and self.api_id and self.api_hash and self.session_string)
+
+    async def permitted_mtproto_archive(self,user:int,peer:str|int,msg_id:int)->bool:
+        """Use an authorized session only for normal, transferable Telegram posts."""
+        if not self.mtproto_archive_available(user):return False
+        if str(peer)==str(self.archive) and user!=self.admin:
+            raise MediaError("Private archive access denied.","telegram_access")
+        try:
+            async with self.user_client() as client:
+                chat=await client.get_chat(peer)
+                chat_kind=getattr(getattr(chat,"type",None),"value",getattr(chat,"type",None))
+                if chat_kind not in {"channel","supergroup"}:
+                    raise MediaError("Only channel posts are supported.","telegram_access")
+                if getattr(chat,"has_protected_content",False):
+                    raise MediaError("Protected post.","protected",reason="FORWARD_RESTRICTED")
+                # A session's own membership does not authorize another
+                # requester's access to private channels.
+                if not getattr(chat,"username",None):
+                    member=await client.get_chat_member(peer,user)
+                    status=getattr(getattr(member,"status",None),"value",getattr(member,"status",None))
+                    if status not in {"creator","owner","administrator","member"} and not (status=="restricted" and getattr(member,"is_member",False)):
+                        raise MediaError("Private channel membership required.","telegram_access",reason="CHANNEL_ACCESS_REQUIRED")
+                message=await client.get_messages(peer,msg_id)
+                if not message or getattr(message,"empty",False):
+                    raise MediaError("Telegram post not found.","telegram_access")
+                if (getattr(message,"has_protected_content",False) or getattr(getattr(message,"chat",None),"has_protected_content",False)
+                    or getattr(message,"ttl_seconds",None) or getattr(message,"paid_media",None) or getattr(message,"is_paid_post",False)):
+                    raise MediaError("Protected post.","protected",reason="FORWARD_RESTRICTED")
+                attachment=self.tg_attachment(message)
+                if not attachment:raise MediaError("No transferable media.","invalid_media")
+                file_type=next((name for name in ("video","audio","document","animation","voice","video_note","photo","sticker")
+                    if getattr(message,name,None)),"document")
+                filename=str(getattr(attachment,"file_name",None) or "source.bin")
+                mime=str(getattr(attachment,"mime_type",None) or "")
+                suffix=Path(filename).suffix.lower()
+                kind="video" if file_type in {"video","animation","video_note"} or mime.startswith("video/") or suffix in VIDEO_EXT else (
+                    "audio" if file_type in {"audio","voice"} or mime.startswith("audio/") or suffix in AUDIO_EXT else file_type)
+                archive_id=int(self.archive) if str(self.archive).lstrip("-").isdigit() else self.archive
+                # Native forwarding enforces Telegram's content permissions and
+                # transfers large files without a local download or re-upload.
+                archived=await client.forward_messages(archive_id,peer,msg_id)
+                if isinstance(archived,list):archived=archived[0] if archived else None
+                mid=int(getattr(archived,"id",0) or 0)
+                if not mid:raise MediaError("Archive transfer failed.","telegram_access")
+                await report_progress("upload",50)
+                await self.api("copyMessage",{"chat_id":user,"from_chat_id":self.archive,"message_id":mid})
+                self.remember(user,Source(time.time(),file_size=int(getattr(attachment,"file_size",0) or 0),
+                    filename=filename,peer=self.archive,message_id=mid,archive_message=mid,kind=kind,file_type=file_type))
+                return True
+        except MediaError:raise
+        except Exception as exc:
+            # Do not expose session credentials or attempt download-and-upload
+            # when Telegram rejects native forwarding.
+            if type(exc).__name__ in {"ChatForwardsRestricted","ProtectedContent"}:
+                raise MediaError("Protected post.","protected",reason="FORWARD_RESTRICTED") from None
+            raise MediaError("Authorized Telegram session cannot transfer this post.","telegram_access",reason="TG_SESSION_ACCESS") from None
+
     async def telegram_link(self, user: int, peer: str | int, msg_id: int, work: Path) -> None:
-        # Telegram itself enforces message protection. Never fall back to a
-        # different transport to work around a failed forward.
+        # Telegram itself enforces message protection. The optional authorized
+        # session is used only for ordinary posts the bot cannot access.
         await report_progress("telegram_fetch", None)
         if str(peer) == str(self.archive) and user != self.admin:
             raise MediaError("Private archive access denied.", "telegram_access")
@@ -625,6 +684,7 @@ class Bot(OfficeMixin):
             chat = await self.api("getChat", {"chat_id": peer})
         except TelegramError:
             if isinstance(peer, int):
+                if await self.permitted_mtproto_archive(user,peer,msg_id):return
                 raise MediaError("Private channel access unavailable.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
             chat = {}
         if chat.get("has_protected_content"):
@@ -636,6 +696,7 @@ class Bot(OfficeMixin):
                 if member.get("status") not in {"member", "administrator", "creator"} and not (member.get("status") == "restricted" and member.get("is_member")):
                     raise MediaError("Private channel membership required.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED")
             except TelegramError:
+                if await self.permitted_mtproto_archive(user,peer,msg_id):return
                 raise MediaError("Private channel membership could not be verified.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
         archive = self.archive if self.archive_ready else None
         target = archive or user
@@ -648,6 +709,8 @@ class Bot(OfficeMixin):
             if "can't be forwarded" in detail or "cannot be forwarded" in detail:
                 raise MediaError("Telegram cannot forward this post.", "telegram_access", reason="FORWARD_NOT_AVAILABLE") from None
             if exc.code in {400, 403}:
+                if any(reason in detail for reason in ("chat not found","message to forward not found","bot is not a member","bot was kicked","channel_private","not enough rights")):
+                    if await self.permitted_mtproto_archive(user,peer,msg_id):return
                 raise MediaError("Telegram post inaccessible.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
             raise
         source = self.source_from_message(forwarded, peer=peer)
@@ -760,7 +823,26 @@ class Bot(OfficeMixin):
         self.remember(user,current)
         return True
 
+    async def lookup_shazam_track(self,user:int,track_id:int,work:Path)->None:
+        result=work/"shazam-track.json"
+        await report_progress("recognize",None)
+        await run_bounded([sys.executable,str(ROOT/"recognizer.py"),"--track-info",str(track_id),str(result)],
+                          work,1024*1024,min(self.timeout,35),stage="recognition")
+        info=read_json(result)
+        title=str(info.get("title") or "").strip()[:160]
+        artist=str(info.get("artist") or "").strip()[:160]
+        if not title:
+            raise MediaError("Shazam metadata not available.","extractor",reason="SHAZAM_METADATA")
+        if not await self.tell(user,"🎵 "+title+("\n"+artist if artist else "")):
+            raise MediaError("Track metadata could not be delivered.","telegram")
+        # The next uploaded media file can be converted to MP3; never obtain
+        # audio from the external song catalog.
+
     async def handle_link(self, user: int, url: str, work: Path, audio: bool = False) -> None:
+        track_id=parse_shazam_track(url)
+        if track_id:
+            await self.lookup_shazam_track(user,track_id,work)
+            return
         tg = parse_telegram(url)
         if tg:
             await self.telegram_link(user, *tg, work)
@@ -955,7 +1037,10 @@ class Bot(OfficeMixin):
             await progress.update("complete",100,force=True)
             await asyncio.sleep(0.3)
             await progress.close()
-            if self.last.get(user) and self.last[user].kind in {"video","audio"}:
+            if service=="shazam_lookup":
+                await self.show_screen(user,"waiting",self.office_label(user,"shazam_upload"))
+                self.pending_shazam_upload.add(user)
+            elif self.last.get(user) and self.last[user].kind in {"video","audio"}:
                 await self.show_screen(user,"result")
             else:
                 await self.show_screen(user,"main",self.t(user,"done"))
@@ -979,6 +1064,8 @@ class Bot(OfficeMixin):
             if code=="protected":apology+="\n\n"+self.office_label(user,"protected_help")
             elif request in {"youtube.com","www.youtube.com","m.youtube.com","youtu.be"} and code=="platform_auth":
                 apology+="\n\n"+self.office_label(user,"youtube_help")
+            elif service=="shazam_lookup":apology+="\n\n"+self.office_label(user,"shazam_lookup_error")
+            elif code=="telegram_access":apology+="\n\n"+self.office_label(user,"telegram_session_help")
             elif code=="extractor":apology+="\n\n"+self.office_label(user,"extractor_help")
             await self.show_screen(user,"main",apology)
         finally:
@@ -1121,10 +1208,19 @@ class Bot(OfficeMixin):
                 await self.show_screen(user,"main",self.office_label(user,"apology"))
                 return
             pending=self.pending_tool.pop(user,None)
+            if user in self.pending_shazam_upload and source.kind in {"video","audio"}:
+                pending="audio"
+            self.pending_shazam_upload.discard(user)
             async def file_job(work):
                 await self.accept_attachment(user,message,source,work)
                 if pending:await self.transform(user,work,pending)
             await self.start_job(user,file_job,"telegram_file")
+            return
+        track_url=extract_url(text)
+        track_id=parse_shazam_track(track_url) if track_url else None
+        if track_id:
+            self.pending_shazam_upload.discard(user)
+            await self.start_job(user,lambda work:self.lookup_shazam_track(user,track_id,work),"shazam_lookup","shazam.com")
             return
         old_labels={"audio":{"🎧 Audio alıw","🎧 Audio olish"},"note":{"🎥 Video xabar","🎥 Видеосообщение"},"recognize":set()}
         for kind, index in [("audio", 0), ("note", 1), ("recognize", 2)]:
@@ -1141,6 +1237,7 @@ class Bot(OfficeMixin):
                 return
         url = extract_url(text)
         if url:
+            self.pending_shazam_upload.discard(user)
             pending=self.pending_tool.pop(user,None)
             async def link_job(work):
                 await self.handle_link(user,url,work)

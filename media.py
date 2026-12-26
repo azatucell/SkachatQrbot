@@ -231,6 +231,17 @@ def extract_url(text: str) -> str | None:
     return match.group().rstrip(".,);]") if match else None
 
 
+def parse_shazam_track(url: str) -> int | None:
+    """Only public Shazam track identifiers; never follow arbitrary redirects."""
+    try:
+        p=urlsplit(url)
+        if p.scheme!="https" or p.hostname not in {"shazam.com","www.shazam.com"} or p.username or p.password or p.port not in (None,443):
+            return None
+        match=re.fullmatch(r"/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:track|song)/([0-9]{1,18})(?:/[^/]+)?/?",p.path,re.I)
+        if match and int(match[1])>0:return int(match[1])
+    except ValueError:pass
+    return None
+
 def public_youtube_ref(url: str) -> str:
     """A public video ID is safe for diagnostics; never retain raw query strings."""
     try:
