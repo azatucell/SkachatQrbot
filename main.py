@@ -643,8 +643,10 @@ class Bot(OfficeMixin):
             forwarded = await self.api("forwardMessage", {"chat_id": target, "from_chat_id": peer, "message_id": msg_id})
         except TelegramError as exc:
             detail = exc.detail.lower()
-            if "forwards restricted" in detail or "protected" in detail or "can't be forwarded" in detail:
+            if "forwards restricted" in detail or "forwards_restricted" in detail or "protected" in detail:
                 raise MediaError("Protected post.", "protected", reason="FORWARD_RESTRICTED") from None
+            if "can't be forwarded" in detail or "cannot be forwarded" in detail:
+                raise MediaError("Telegram cannot forward this post.", "telegram_access", reason="FORWARD_NOT_AVAILABLE") from None
             if exc.code in {400, 403}:
                 raise MediaError("Telegram post inaccessible.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
             raise
@@ -973,11 +975,19 @@ class Bot(OfficeMixin):
             exit_code = getattr(exc, "exit_code", None)
             LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
             await progress.close()
-            await self.show_screen(user,"main",self.office_label(user,"apology"))
+            apology=self.office_label(user,"apology")
+            if code=="protected":apology+="\n\n"+self.office_label(user,"protected_help")
+            elif request in {"youtube.com","www.youtube.com","m.youtube.com","youtu.be"} and code=="platform_auth":
+                apology+="\n\n"+self.office_label(user,"youtube_help")
+            elif code=="extractor":apology+="\n\n"+self.office_label(user,"extractor_help")
+            await self.show_screen(user,"main",apology)
         finally:
             await progress.close()
 
     async def start_job(self, user: int, func: Callable[[Path], Awaitable[None]], service: str = "media", request: str = "") -> None:
+        if self.maintenance_active(user):
+            await self.show_screen(user,"maintenance_notice")
+            return
         if user in self.active_downloads:
             await self.tell(user, self.t(user, "busy"))
             return
@@ -1019,12 +1029,24 @@ class Bot(OfficeMixin):
     async def handle_callback(self, callback: dict) -> None:
         user = int(callback["from"]["id"])
         data = str(callback.get("data") or "")
-        self.track_user(user)
+        self.track_user(user,callback.get("from"))
         try:
             await self.api("answerCallbackQuery", {"callback_query_id": callback["id"]})
         except Exception:
             pass
-        if data.startswith("lang:") and data[5:] in LANG and str(user) not in self.languages:
+        if self.maintenance_active(user):
+            await self.show_screen(user,"maintenance_notice")
+            return
+        if data.startswith(("broadcast_send:","broadcast_cancel:")):
+            chat=(callback.get("message") or {}).get("chat") or {}
+            if chat.get("type")=="private" and chat.get("id")==user:
+                await self.broadcast_confirm(user,data.split(":",1)[1],data.startswith("broadcast_send:"))
+        elif data in {"subcheck","subhome"}:
+            chat=(callback.get("message") or {}).get("chat") or {}
+            if chat.get("type")=="private" and chat.get("id")==user:
+                if data=="subhome":await self.show_screen(user,"main")
+                elif await self.subscription_allowed(user):await self.show_screen(user,"main",self.office_label(user,"subscription_ok"))
+        elif data.startswith("lang:") and data[5:] in LANG and str(user) not in self.languages:
             self.languages[str(user)] = data[5:]
             atomic_json(self.languages_path, self.languages)
             await self.welcome(user, callback["from"].get("first_name", ""))
@@ -1066,7 +1088,10 @@ class Bot(OfficeMixin):
         if chat.get("type") != "private":
             return
         user = int(chat["id"])
-        self.track_user(user)
+        self.track_user(user,message.get("from") or chat)
+        if self.maintenance_active(user):
+            await self.show_screen(user,"maintenance_notice")
+            return
         text = str(message.get("text") or message.get("caption") or "")
         command, _, suffix = text.strip().partition(" ")
         command = command.split("@")[0].lower()
@@ -1194,6 +1219,9 @@ class Bot(OfficeMixin):
             tasks = list(self.active_downloads.values())
             for task in tasks:
                 task.cancel()
+            if self.broadcast_task and not self.broadcast_task.done():
+                self.broadcast_task.cancel()
+                tasks.append(self.broadcast_task)
             await asyncio.gather(*tasks, return_exceptions=True)
 
 

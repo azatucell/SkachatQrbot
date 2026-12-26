@@ -148,6 +148,8 @@ def _classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
         return MediaError("Sayt ushbu serverdan kirishni cheklayapti yoki hisobga kirishni talab qilmoqda. Ruxsatli faylni bevosita botga yuboring.", "platform_auth")
     if any(x in value for x in ("http error 429", "too many requests", "rate limit", "http error 403", "access denied", "forbidden")):
         return MediaError("Sayt serverga vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring yoki ruxsatli media faylini yuboring.", "platform_block")
+    if any(x in value for x in ("po token required","po token is required","requires a po token","please provide a po token","confirm your age","age-restricted")):
+        return MediaError("Sayt kirish talabini qo‘ydi.", "platform_auth")
     if any(x in value for x in ("requested format is not available", "no video formats", "no suitable format")):
         return MediaError("Bu sifat mavjud emas. Pastroq sifat sinab ko‘riladi.", "format")
     if any(x in value for x in ("private video", "video is unavailable", "has been removed", "unsupported url", "not found", "copyright", "protected content")):
@@ -174,7 +176,8 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
         ("ANONYMOUS_RATE_LIMIT", ("exceeded the rate-limit", "rate-limit for accessing", "rate limit for accessing")),
         ("LOGIN_REDIRECT", ("redirected to the login page", "locked behind the login page")),
         ("BOT_VERIFICATION_REQUIRED", ("sign in to confirm", "not a bot")),
-        ("RESTRICTED_VIDEO", ("restricted video", "private video")),
+        ("RESTRICTED_VIDEO", ("restricted video", "private video", "confirm your age", "age-restricted")),
+        ("PO_TOKEN_REQUIRED", ("po token required","po token is required","requires a po token","please provide a po token")),
         ("LOGIN_REQUIRED", ("login required", "log in", "login to", "requires authentication", "authentication required", "cookies are required")),
         ("HTTP_429", ("http error 429", "too many requests")),
         ("HTTP_403", ("http error 403", "access denied", "forbidden")),
@@ -189,6 +192,8 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
         ("NO_AUDIO_STREAM", ("matches no streams", "does not contain any stream")),
         ("DISK_FULL", ("no space left on device",)),
         ("HTTP_500", ("http error 500",)),
+        ("YOUTUBE_PLAYER_RESPONSE", ("unable to extract player response", "failed to extract player response", "no player response", "unable to extract initial player response")),
+        ("HTTP_400", ("http error 400", "bad request")),
     ]
     error.reason = next((name for name, phrases in rules if any(s in lower for s in phrases)), error.code.upper())
     return error
@@ -226,6 +231,20 @@ def extract_url(text: str) -> str | None:
     return match.group().rstrip(".,);]") if match else None
 
 
+def public_youtube_ref(url: str) -> str:
+    """A public video ID is safe for diagnostics; never retain raw query strings."""
+    try:
+        parts=urlsplit(url)
+        host=(parts.hostname or "").lower().rstrip(".")
+        if parts.scheme not in {"http","https"} or parts.username or parts.password or parts.port not in (None,80,443):return ""
+        path=[p for p in parts.path.split("/") if p]
+        if host=="youtu.be" and len(path)==1:ref=path[0]
+        elif host=="youtube.com" or host.endswith(".youtube.com"):
+            ref=parse_qs(parts.query).get("v",[""])[0] if parts.path=="/watch" else path[1] if len(path)==2 and path[0] in {"shorts","live","embed"} else ""
+        else:return ""
+        return ref if re.fullmatch(r"[A-Za-z0-9_-]{11}",ref) else ""
+    except ValueError:return ""
+
 def normalize_platform_url(url: str) -> str:
     """Remove only known social share/tracking query strings, not access credentials."""
     try:
@@ -233,6 +252,8 @@ def normalize_platform_url(url: str) -> str:
         host = (parts.hostname or "").lower().rstrip(".")
         if parts.scheme not in {"http", "https"} or parts.username or parts.password or parts.port not in (None, 80, 443):
             return url
+        youtube_ref=public_youtube_ref(url)
+        if youtube_ref:return "https://www.youtube.com/watch?v="+youtube_ref
         if host in {"instagram.com", "www.instagram.com", "m.instagram.com"}:
             match = re.fullmatch(r"/(reel|reels|p|tv)/([A-Za-z0-9_-]+)/?", parts.path)
             if match:
@@ -666,12 +687,12 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             await report_progress("download", 100)
             return result
         except MediaError as exc:
-            exc.public_ref = public_instagram_ref(url)
+            exc.public_ref = public_instagram_ref(url) or public_youtube_ref(url)
             last_error = exc
             shutil.rmtree(attempt, ignore_errors=True)
             # One bounded retry for a network interruption or a non-gated empty
             # public response. Authentication and explicit access blocks are not retried.
-            if (exc.code == "network" or (exc.code == "empty_response" and exc.reason != "INSTAGRAM_NO_PUBLIC_METADATA")) and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
+            if (exc.code == "network" or (exc.code == "empty_response" and exc.reason != "INSTAGRAM_NO_PUBLIC_METADATA") or (public_youtube_ref(url) and exc.code=="extractor" and exc.reason in {"EXTRACTOR","YOUTUBE_PLAYER_RESPONSE","HTTP_400"})) and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
                 network_retries += 1
                 heights.insert(index + 1, quality)
                 LOG.info("Retrying once after transient %s", exc.code)

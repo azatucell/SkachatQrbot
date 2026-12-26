@@ -231,7 +231,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Bot(None).archive,"-10012345")
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
-            self.assertTrue(any("request_chat" in b for row in bot.office_keyboard(9,"archive")["keyboard"] for b in row))
+            self.assertFalse(any("request_chat" in b for row in bot.office_keyboard(9,"archive")["keyboard"] for b in row))
             self.assertEqual(len(bot.keyboard(9)["keyboard"]),2)
             self.assertEqual(len(bot.keyboard(8)["keyboard"]),1)
 
@@ -418,6 +418,84 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await press("Qo‘shimcha xizmatlar")
             self.assertEqual(bot.office_screens[9],"extra")
             self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.t(9,"menu")}]])
+
+    async def test_admin_new_panel_and_maintenance_persist(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9","ARCHIVE_CHANNEL_ID":"-10012345",
+        },clear=True):
+            bot=Bot(None);bot.languages.update({"9":"uz","8":"ru"});bot.api=AsyncMock(return_value={"message_id":30})
+            keys=[b["text"] for row in bot.office_keyboard(9,"admin")["keyboard"] for b in row]
+            self.assertNotIn(bot.office_label(9,"archive"),keys)
+            for key in ("sub","stats","services","broadcast","maintenance"):self.assertIn(bot.office_label(9,key),keys)
+            async def press(user,text):
+                await bot.handle({"message":{"chat":{"id":user,"type":"private"},"from":{"id":user,"first_name":"Name"},"text":text}})
+            await press(9,bot.office_label(9,"maintenance_on"))
+            self.assertTrue(Bot(None).office_settings["maintenance"])
+            self.assertEqual(Bot(None).archive,"-10012345")
+            await press(8,"/start")
+            self.assertEqual(bot.office_screens[8],"maintenance_notice")
+            self.assertIn("404",bot.api.await_args.args[1]["text"])
+            self.assertIn("технические",bot.api.await_args.args[1]["text"])
+            bot.start_job=AsyncMock()
+            await press(8,bot.office_label(8,"maintenance_off"))
+            self.assertTrue(bot.office_settings["maintenance"])
+            await press(9,bot.office_label(9,"maintenance_off"))
+            self.assertFalse(Bot(None).office_settings["maintenance"])
+            self.assertEqual(bot.office_screens[9],"maintenance")
+
+    async def test_top_three_names_and_links(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.languages["9"]="uz"
+            for uid,count,name in [(1,10,"A <B>"),(2,8,"Second"),(3,7,"Third"),(4,1,"Fourth")]:
+                bot.track_user(uid,{"first_name":name})
+                for _ in range(count):bot.track_success(uid,"download","instagram.com")
+            restored=Bot(None);restored.languages["9"]="uz"
+            stats=restored.stats_text(9)
+            self.assertIn('href="tg://user?id=1">A &lt;B&gt;</a> — 10',stats)
+            self.assertIn("Second",stats);self.assertIn("Third",stats);self.assertNotIn("Fourth",stats)
+            self.assertEqual(restored.stats_text(8),"")
+            restored.api=AsyncMock(return_value={"message_id":30})
+            await restored.show_screen(9,"stats")
+            self.assertEqual(restored.api.await_args.args[1]["parse_mode"],"HTML")
+
+    async def test_broadcast_requires_admin_and_single_confirmation(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None);bot.languages["9"]="uz";bot.api=AsyncMock(return_value={"message_id":30})
+            bot.track_user(7);bot.track_user(8);bot.track_user(9)
+            await bot.broadcast_preview(8,"Unauthorised")
+            self.assertIsNone(bot.broadcast_pending)
+            await bot.broadcast_preview(9,"Hello users")
+            token=bot.broadcast_pending[0]
+            await bot.broadcast_confirm(8,token,True)
+            self.assertIsNotNone(bot.broadcast_pending)
+            await bot.broadcast_confirm(9,token,True)
+            await bot.broadcast_task
+            deliveries=[call.args[1]["chat_id"] for call in bot.api.await_args_list if call.args[0]=="sendMessage" and call.args[1].get("text")=="Hello users"]
+            self.assertEqual(deliveries,[7,8,9])
+            await bot.broadcast_confirm(9,token,True)
+            self.assertIsNone(bot.broadcast_pending)
+            deliveries=[call.args[1]["chat_id"] for call in bot.api.await_args_list if call.args[0]=="sendMessage" and call.args[1].get("text")=="Hello users"]
+            self.assertEqual(deliveries,[7,8,9])
+
+    async def test_youtube_auth_failure_no_retry_and_public_ref(self):
+        from media import public_youtube_ref, normalize_platform_url
+        self.assertEqual(public_youtube_ref("https://youtu.be/jNQXAC9IVRw?si=hidden"),"jNQXAC9IVRw")
+        self.assertEqual(normalize_platform_url("https://youtu.be/jNQXAC9IVRw?si=hidden"),"https://www.youtube.com/watch?v=jNQXAC9IVRw")
+        self.assertEqual(public_youtube_ref("https://youtube.com.evil.test/watch?v=jNQXAC9IVRw"),"")
+        err=classify_worker_error("ERROR: Sign in to confirm you’re not a bot",True)
+        self.assertEqual(err.code,"platform_auth")
+        self.assertEqual(err.reason,"BOT_VERIFICATION_REQUIRED")
+        with tempfile.TemporaryDirectory() as folder:
+            worker=AsyncMock(side_effect=err)
+            with patch("media.validate_web_url",new=AsyncMock()),patch("media.run_bounded",worker),patch("media.ffmpeg_merge_args",return_value=[]):
+                with self.assertRaises(MediaError) as exc:
+                    await download_web("https://youtu.be/jNQXAC9IVRw",Path(folder),max_bytes=45*MIB,height=1080,seconds=900,timeout=60,allowed=("youtu.be","youtube.com"))
+            self.assertEqual(exc.exception.public_ref,"jNQXAC9IVRw")
+            worker.assert_awaited_once()
 
     async def test_native_large_video_archive_transfer_and_progress(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{

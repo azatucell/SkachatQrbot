@@ -8,6 +8,7 @@ import logging
 import shutil
 import time
 import re
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -89,11 +90,18 @@ for lang, labels in {
  "ru":{"song_audio":"🎧 Аудио из вашего файла","song_audio_help":"Это аудио из отправленного вами файла, а не полная студийная запись песни.","song_audio_stale":"Предыдущий файл недоступен. Отправьте его снова.","song_link_help":"Откройте песню на официальной музыкальной странице."}
 }.items(): LABELS[lang].update(labels)
 
+for lang,labels in {
+ "kaa":{"top":"Eń belsendi 3 paydalanıwshı","profile_unknown":"Paydalanıwshı","broadcast":"📣 Xabar tarqatıw","broadcast_prompt":"Barlıq paydalanıwshılarǵa jiberiletuǵın xabardı jazıń.","broadcast_confirm":"Xabardı {count} paydalanıwshıǵa jiberiwdi tastıyıqlań.","broadcast_send":"✅ Jiberiw","broadcast_cancel":"❌ Biykar etiw","broadcast_started":"Xabar tarqatılıp atır.","broadcast_done":"Xabar tarqatıldı. Jetkerildi: {sent}. Jetkerilmedi: {failed}.","broadcast_busy":"Xabar tarqatıw házir dawam etip atır.","broadcast_expired":"Bul xabar eskirgen. Jańadan jazıń.","broadcast_limit":"Xabar 1–3900 belgiden turıwı kerek.","maintenance":"🛠 Texnikalıq jumıslar","maintenance_on":"🔴 Waqtınsha toqtatıw","maintenance_off":"🟢 Iske túsiriw","maintenance_running":"Bot islep tur.","maintenance_stopped":"Bot waqtınsha toqtatılǵan.","maintenance_notice":"🛠 404\n\nTexnikalıq jumıslar alıp barılmaqta. Keyinirek qayta urınıń. Túsingenińiz ushın raxmet.","join_now":"📢 Kanalǵa aǵza bolıw","sub_title":"Kanal","sub_unset":"Kanal ele tańlanbaǵan.","subscription_ok":"Aǵzalıǵıńız tastıyıqlandı.","protected_help":"Bul jazba kóshiriwden qorǵalǵan. Ruqsatlı fayldı jiberiń.","youtube_help":"YouTube bul serverden kiriwdi tastıyıqlawdı talap etedi. Ruqsatlı videonı botqa jiberiń.","extractor_help":"Sayt media maǵlıwmatın qaytarmadı. Siltemeni tekseriń."},
+ "uz":{"top":"Eng faol 3 foydalanuvchi","profile_unknown":"Foydalanuvchi","broadcast":"📣 Xabar yuborish","broadcast_prompt":"Barcha foydalanuvchilarga yuboriladigan xabarni yozing.","broadcast_confirm":"Xabarni {count} foydalanuvchiga yuborishni tasdiqlang.","broadcast_send":"✅ Yuborish","broadcast_cancel":"❌ Bekor qilish","broadcast_started":"Xabar yuborilmoqda.","broadcast_done":"Xabar yuborildi. Yetkazildi: {sent}. Yetkazilmadi: {failed}.","broadcast_busy":"Xabar yuborish jarayoni davom etmoqda.","broadcast_expired":"Bu xabar eskirgan. Yangidan yozing.","broadcast_limit":"Xabar 1–3900 belgidan iborat bo‘lishi kerak.","maintenance":"🛠 Texnik xizmat","maintenance_on":"🔴 Vaqtincha to‘xtatish","maintenance_off":"🟢 Ishga tushirish","maintenance_running":"Bot faol.","maintenance_stopped":"Bot vaqtincha to‘xtatilgan.","maintenance_notice":"🛠 404\n\nTexnik ishlar olib borilmoqda. Iltimos, keyinroq qayta urinib ko‘ring. Tushunganingiz uchun rahmat.","join_now":"📢 Kanalga obuna bo‘lish","sub_title":"Kanal","sub_unset":"Kanal hali tanlanmagan.","subscription_ok":"Obunangiz tasdiqlandi.","protected_help":"Bu post nusxalashdan himoyalangan. Iltimos, ruxsatli faylni yuboring.","youtube_help":"YouTube ushbu serverdan kirishni tasdiqlashni talab qilmoqda. Ruxsatli videoni botga yuboring.","extractor_help":"Sayt media ma’lumotini qaytarmadi. Iltimos, havolani tekshiring."},
+ "ru":{"top":"3 самых активных пользователя","profile_unknown":"Пользователь","broadcast":"📣 Рассылка","broadcast_prompt":"Напишите сообщение для всех пользователей.","broadcast_confirm":"Подтвердите отправку сообщения {count} пользователям.","broadcast_send":"✅ Отправить","broadcast_cancel":"❌ Отменить","broadcast_started":"Рассылка выполняется.","broadcast_done":"Рассылка завершена. Доставлено: {sent}. Не доставлено: {failed}.","broadcast_busy":"Рассылка уже выполняется.","broadcast_expired":"Запрос устарел. Напишите сообщение заново.","broadcast_limit":"Сообщение должно содержать от 1 до 3900 символов.","maintenance":"🛠 Техобслуживание","maintenance_on":"🔴 Приостановить работу","maintenance_off":"🟢 Возобновить работу","maintenance_running":"Бот работает.","maintenance_stopped":"Работа бота временно приостановлена.","maintenance_notice":"🛠 404\n\nВедутся технические работы. Пожалуйста, попробуйте позже. Спасибо за понимание.","join_now":"📢 Подписаться на канал","sub_title":"Канал","sub_unset":"Канал ещё не выбран.","subscription_ok":"Подписка подтверждена.","protected_help":"Публикация защищена от пересылки. Пожалуйста, отправьте доступный файл.","youtube_help":"YouTube требует подтверждения доступа с этого сервера. Отправьте разрешённое видео боту.","extractor_help":"Сайт не предоставил данные медиа. Пожалуйста, проверьте ссылку."}
+}.items():LABELS[lang].update(labels)
+MENU_KEYS=(*MENU_KEYS,"broadcast","maintenance","maintenance_on","maintenance_off")
+
 LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷🇺 Русский":"ru"}
 LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
 RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual"}
+ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -141,6 +149,7 @@ class OfficeMixin:
         if not re.fullmatch(r"-100[0-9]{1,13}",str(sub.get("channel_id",""))) or not str(sub.get("join_url","")).startswith("https://t.me/"):
             sub={}
         self.office_settings["subscription"]=sub
+        self.office_settings["maintenance"]=self.office_settings.get("maintenance") is True
         services=self.office_settings.get("services")
         self.office_settings["services"]={k:v for k,v in services.items() if isinstance(k,str) and isinstance(v,str)} if isinstance(services,dict) else {}
         self.stats_path = self.data/"office_stats.json"
@@ -148,6 +157,8 @@ class OfficeMixin:
         for key in ("users","platforms"):
             raw_stats=self.stats.get(key)
             self.stats[key]={str(k):v for k,v in raw_stats.items() if isinstance(v,int) and not isinstance(v,bool) and v>=0} if isinstance(raw_stats,dict) else {}
+        profiles=self.stats.get("profiles")
+        self.stats["profiles"]={str(k):str(v)[:120] for k,v in profiles.items() if str(k).isdigit() and isinstance(v,str) and v.strip()} if isinstance(profiles,dict) else {}
         for key,default in (("since",int(time.time())),("jobs",0)):
             if not isinstance(self.stats.get(key),int) or self.stats[key]<0:self.stats[key]=default
         for uid in list(self.languages)+list(self.last)+[e.get("user") for e in self.errors.values() if isinstance(e,dict)]:
@@ -160,6 +171,8 @@ class OfficeMixin:
         self.office_locks={}
         self.support_last = {}
         self.pending_tool = {}
+        self.broadcast_pending=None
+        self.broadcast_task=None
 
     def archive_hint(self,user,reason=None):
         code=reason or getattr(self,"archive_issue","ARCHIVE_NOT_SELECTED")
@@ -178,11 +191,31 @@ class OfficeMixin:
     def save_office(self):
         self._office_save(self.office_path,self.office_settings)
 
-    def track_user(self,user):
-        if str(user) not in self.stats["users"]:
-            self.stats["users"][str(user)]=0
+    def track_user(self,user,profile=None):
+        key=str(user)
+        changed=key not in self.stats["users"]
+        self.stats["users"].setdefault(key,0)
+        if isinstance(profile,dict) and not profile.get("is_bot"):
+            name=" ".join(str(profile.get(p) or "").strip() for p in ("first_name","last_name")).strip()[:120]
+            if name and self.stats["profiles"].get(key)!=name:
+                self.stats["profiles"][key]=name
+                changed=True
+        if changed:
             try:self._office_save(self.stats_path,self.stats)
             except OSError:LOG.warning("Could not save user counters")
+
+    def top_users(self):
+        return sorted(((uid,count) for uid,count in self.stats["users"].items() if uid.isdigit() and int(uid)>0 and count>0),
+                      key=lambda item:(-item[1],int(item[0])))[:3]
+
+    async def refresh_top_profiles(self):
+        for uid,count in self.top_users():
+            if uid in self.stats["profiles"]:continue
+            try:
+                info=await self.api("getChat",{"chat_id":int(uid)},timeout=6)
+                self.track_user(int(uid),info)
+            except Exception:
+                pass
 
     def track_success(self,user,service,request):
         self.track_user(user)
@@ -195,15 +228,76 @@ class OfficeMixin:
         except OSError:LOG.warning("Could not save usage counters")
 
     def stats_text(self,user):
-        l=lambda k:self.office_label(user,k)
+        if not self.is_admin(user):return ""
+        l=lambda k:html.escape(self.office_label(user,k))
         users=self.stats["users"]
-        top=max(users.items(),key=lambda item:item[1],default=("",0))
         ram,disk=resources(self.data)
         lines=[l("stats"),f'{l("users")}: {len(users)}',f'{l("jobs")}: {self.stats["jobs"]}',f'{l("downloads")}: {sum(self.stats["platforms"].values())}',
-               f'{l("top")}: {top[0]} · {top[1]}' if top[1] else f'{l("top")}: —',f'{l("ram")}: {ram}',f'{l("disk")}: {disk}',"",
-               *[f'{p}: {self.stats["platforms"].get(p,0)}' for p in PLATFORMS],
-               "",f'{l("since")}: {time.strftime("%Y-%m-%d",time.gmtime(self.stats["since"]))}']
+               f'{l("ram")}: {ram}',f'{l("disk")}: {disk}',"",l("top")]
+        top=self.top_users()
+        for i,(uid,count) in enumerate(top,1):
+            name=html.escape(self.stats["profiles"].get(uid) or self.office_label(user,"profile_unknown"))
+            lines.append(f'{i}. <a href="tg://user?id={uid}">{name}</a> — {count}')
+        if not top:lines.append("—")
+        lines+=["",*[f'{p}: {self.stats["platforms"].get(p,0)}' for p in PLATFORMS],
+                "",f'{l("since")}: {time.strftime("%Y-%m-%d",time.gmtime(self.stats["since"]))}']
         return "\n".join(lines)
+
+    def maintenance_active(self,user):
+        return not self.is_admin(user) and self.office_settings.get("maintenance") is True
+
+    def subscriber_admin_text(self,user):
+        l=lambda k:self.office_label(user,k)
+        sub=self.office_settings["subscription"]
+        return l("sub")+"\n\n"+l("sub_title")+": "+str(sub.get("title") or sub.get("join_url") or l("sub_unset"))+"\n"+(l("sub_on") if sub.get("enabled") else l("sub_off"))
+
+    def broadcast_users(self):
+        return sorted({int(uid) for uid in self.stats["users"] if str(uid).isdigit() and int(uid)>0})
+
+    async def broadcast_preview(self,user,text):
+        if not self.is_admin(user):return
+        if self.broadcast_task and not self.broadcast_task.done():
+            await self.show_screen(user,"admin",self.office_label(user,"broadcast_busy"));return
+        if not 1<=len(text.strip())<=3900:
+            await self.show_screen(user,"broadcast_input",self.office_label(user,"broadcast_limit"));return
+        token=uuid.uuid4().hex[:16]
+        self.broadcast_pending=(token,text.strip(),time.monotonic()+600)
+        count=len(self.broadcast_users())
+        l=lambda k:self.office_label(user,k)
+        await self.show_screen(user,"broadcast_preview",l("broadcast_confirm").format(count=count)+"\n\n"+text.strip(),
+            markup={"inline_keyboard":[[{"text":l("broadcast_send"),"callback_data":"broadcast_send:"+token},
+                                        {"text":l("broadcast_cancel"),"callback_data":"broadcast_cancel:"+token}]]})
+
+    async def broadcast_confirm(self,user,token,send):
+        if not self.is_admin(user):return
+        entry=self.broadcast_pending
+        if not entry or entry[0]!=token or entry[2]<time.monotonic():
+            await self.tell(user,self.office_label(user,"broadcast_expired"));return
+        self.broadcast_pending=None
+        if not send:
+            await self.show_screen(user,"admin");return
+        if self.broadcast_task and not self.broadcast_task.done():
+            await self.tell(user,self.office_label(user,"broadcast_busy"));return
+        recipients=self.broadcast_users()
+        self.broadcast_task=asyncio.create_task(self.run_broadcast(user,entry[1],recipients))
+        await self.show_screen(user,"admin",self.office_label(user,"broadcast_started"))
+
+    async def run_broadcast(self,admin,text,recipients):
+        sent=failed=0
+        for user in recipients:
+            try:
+                await self.api("sendMessage",{"chat_id":user,"text":text,"link_preview_options":{"is_disabled":True}},timeout=20)
+                sent+=1
+            except Exception as exc:
+                if getattr(exc,"code",None)==429:
+                    await asyncio.sleep(3)
+                    try:
+                        await self.api("sendMessage",{"chat_id":user,"text":text,"link_preview_options":{"is_disabled":True}},timeout=20)
+                        sent+=1
+                    except Exception:failed+=1
+                else:failed+=1
+            await asyncio.sleep(0.08)
+        await self.tell(admin,self.office_label(admin,"broadcast_done").format(sent=sent,failed=failed))
 
     @staticmethod
     def custom_label(name,kind):
@@ -232,10 +326,10 @@ class OfficeMixin:
             rows=[[c,b,a]] if source and source.kind=="video" else [[c,a]] if source and source.kind=="audio" else []
         elif screen=="language":
             rows=self.rows_of_three(list(LANG_CHOICES))
-        elif screen=="admin":
-            rows=[[l("archive"),l("sub"),l("stats")],[l("services")]]
-        elif screen=="archive":
-            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":channel_request(self._archive_request,archive=True)}],[l("manual"),l("status"),l("errors")]]
+        elif screen in {"admin","archive","archive_manual"}:
+            rows=[[l("sub"),l("stats"),l("services")],[l("broadcast"),l("maintenance")]]
+        elif screen=="maintenance":
+            rows=[[l("maintenance_off") if self.office_settings.get("maintenance") else l("maintenance_on")]]
         elif screen=="subscription":
             rows=[[{"text":l("choose_sub"),"request_chat":channel_request(SUB_REQUEST_ID,archive=False)}],[l("manual"),l("toggle")]]
         elif screen=="services":
@@ -246,7 +340,7 @@ class OfficeMixin:
             rows=[[l("check_sub")]]
         else:
             rows=[]
-        if screen not in {"main","language"}:rows.append([back])
+        if screen not in {"main","language","maintenance_notice"}:rows.append([back])
         return {"keyboard":[[{"text":x} if isinstance(x,str) else x for x in row] for row in rows],"resize_keyboard":True,"is_persistent":True}
 
     async def delete_ui_message(self,user,mid):
@@ -260,23 +354,30 @@ class OfficeMixin:
             if mid:self.save_ui_messages()
             await self.delete_ui_message(user,mid)
 
-    async def show_screen(self,user,screen,text=None,*,greet=False):
+    async def show_screen(self,user,screen,text=None,*,greet=False,markup=None):
         if screen in ADMIN_SCREENS and not self.is_admin(user):screen="main"
+        if screen in {"archive","archive_manual"}:screen="admin"
+        if self.maintenance_active(user):
+            screen="maintenance_notice";text=self.office_label(user,"maintenance_notice");greet=False
+            markup={"remove_keyboard":True}
+        if self.is_admin(user) and screen not in {"broadcast_input","broadcast_preview"}:self.broadcast_pending=None
         l=lambda k:self.office_label(user,k)
         if text is None:
             text={"main":l("intro"),"save":l("save_intro"),"extra":l("extra"),"result":self.t(user,"done"),
                   "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
                   "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
+                  "broadcast_input":l("broadcast_prompt"),"maintenance":l("maintenance_stopped") if self.office_settings.get("maintenance") else l("maintenance_running"),
+                  "maintenance_notice":l("maintenance_notice"),
                   "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else self.archive_hint(user))+"\n\n"+l("archive_command"),
                   "archive_manual":l("manual_prompt"),"subscription_manual":l("manual_prompt"),
-                  "subscription":f'{l("sub")}: '+(l("sub_on") if self.office_settings["subscription"].get("enabled") else l("sub_off"))
+                  "subscription":self.subscriber_admin_text(user)
                   }.get(screen,l("pick"))
         if greet:
             text="🤝 <b>"+GREETING+"</b>\n\n"+html.escape(text)
         async with self.office_locks.setdefault(user,asyncio.Lock()):
             previous=self.office_messages.get(user)
-            msg=await self.tell(user,text,markup=self.office_keyboard(user,screen),parse_mode="HTML" if greet else None)
+            msg=await self.tell(user,text,markup=markup or self.office_keyboard(user,screen),parse_mode="HTML" if greet or screen=="stats" and self.is_admin(user) else None)
             if msg is None:return
             self.office_screens[user]=screen
             if screen!="waiting":self.pending_tool.pop(user,None)
@@ -296,7 +397,11 @@ class OfficeMixin:
             if show:await self.show_screen(user,"subscribe",self.office_label(user,"sub_check_error")+"\n\n"+str(sub.get("join_url","")))
             return False
         if show:
-            await self.show_screen(user,"subscribe",self.office_label(user,"need_sub")+"\n\n"+str(sub.get("join_url","")))
+            l=lambda k:self.office_label(user,k)
+            await self.show_screen(user,"subscribe",l("need_sub"),markup={"inline_keyboard":[
+                [{"text":l("join_now"),"url":str(sub["join_url"])}],
+                [{"text":l("check_sub"),"callback_data":"subcheck"}],
+                [{"text":self.t(user,"menu"),"callback_data":"subhome"}]]})
         return False
 
     async def select_subscription(self,user,shared):
@@ -318,7 +423,7 @@ class OfficeMixin:
                 if not bot.get("can_invite_users") and bot.get("status")!="creator":raise ValueError("Invite rights required")
                 invite=await self.api("createChatInviteLink",{"chat_id":candidate,"name":"SkachatQr subscription"})
                 join=invite["invite_link"]
-            self.office_settings["subscription"]={"channel_id":candidate,"join_url":join,"enabled":True}
+            self.office_settings["subscription"]={"channel_id":candidate,"join_url":join,"title":str(chat.get("title") or username or "")[:160],"enabled":True}
             self.save_office()
             await self.show_screen(user,"subscription",self.office_label(user,"sub_ready"))
         except Exception:
@@ -362,6 +467,10 @@ class OfficeMixin:
             if str(user) not in self.languages:await self.show_screen(user,"language",greet=True)
             else:await self.show_screen(user,"main",greet=command=="/start")
             return True
+        if screen=="broadcast_input" and self.is_admin(user):
+            await self.delete_ui_message(user,message.get("message_id"))
+            await self.broadcast_preview(user,text)
+            return True
         # Only textual messages may be menu presses; never delete user media.
         if not message.get("text"):
             return False
@@ -372,7 +481,7 @@ class OfficeMixin:
             action={"/status":"status","/errors":"errors","/help":"help"}[command]
         if action or text in PLATFORMS:
             await self.delete_ui_message(user,message.get("message_id"))
-            if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors","manual"} and not self.is_admin(user):
+            if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors","manual","broadcast","maintenance","maintenance_on","maintenance_off"} and not self.is_admin(user):
                 await self.show_screen(user,"main")
                 return True
             if action in {"save","extra"} or text in PLATFORMS:
@@ -381,12 +490,21 @@ class OfficeMixin:
             elif action=="extra":await self.show_screen(user,"extra")
             elif action=="help":await self.show_screen(user,"support")
             elif action=="admin":await self.show_screen(user,"admin")
-            elif action=="archive":
-                if self.bot_id:self.archive_ready=await self.check_archive(self.bot_id)
-                await self.show_screen(user,"archive")
+            elif action=="archive":await self.show_screen(user,"admin")
             elif action=="sub":await self.show_screen(user,"subscription")
             elif action=="manual":await self.show_screen(user,"subscription_manual" if screen=="subscription" else "archive_manual")
-            elif action=="stats":await self.show_screen(user,"stats")
+            elif action=="stats":
+                await self.refresh_top_profiles()
+                await self.show_screen(user,"stats")
+            elif action=="broadcast":await self.show_screen(user,"broadcast_input")
+            elif action=="maintenance":await self.show_screen(user,"maintenance")
+            elif action in {"maintenance_on","maintenance_off"}:
+                self.office_settings["maintenance"]=action=="maintenance_on"
+                self.save_office()
+                if self.office_settings["maintenance"]:
+                    for uid,task in list(self.active_downloads.items()):
+                        if not self.is_admin(uid) and not task.done():task.cancel()
+                await self.show_screen(user,"maintenance")
             elif action=="services":await self.show_screen(user,"services")
             elif action=="new":await self.show_screen(user,"add_service")
             elif action=="remove":await self.show_screen(user,"remove_service")
