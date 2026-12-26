@@ -339,7 +339,10 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
         }, clear=True):
             bot=Bot(None)
-            bot.api=AsyncMock(return_value={"message_id":35})
+            mids=iter(range(35,42))
+            async def mock_api(method,payload,**kwargs):
+                return {"message_id":next(mids)} if method=="sendMessage" else True
+            bot.api=AsyncMock(side_effect=mock_api)
             await bot.show_screen(8,"main")
             await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":12,"text":bot.office_label(8,"help")}})
             self.assertEqual(bot.office_screens[8],"support")
@@ -419,6 +422,63 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(x["chat_id"]==bot.archive and "TEST_ERROR" in x["text"] for x in notifications))
             self.assertTrue(any(x["chat_id"]==7 and x["text"]==bot.office_label(7,"apology") for x in notifications))
             self.assertFalse(any(x["chat_id"]==7 and "TEST_ERROR" in x["text"] for x in notifications))
+
+    async def test_archive_specific_error_and_manual_selection(self):
+        from office import channel_request,channel_from_message
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
+        },clear=True):
+            bot=Bot(None)
+            bot.api=AsyncMock(return_value={"type":"channel","has_protected_content":True})
+            self.assertFalse(await bot.check_archive(33,"-10012345"))
+            self.assertEqual(bot.archive_issue,"ARCHIVE_PROTECTED")
+            bot.api=AsyncMock(side_effect=TelegramError(400,"Bad Request: chat not found"))
+            self.assertFalse(await bot.check_archive(33,"-10012345"))
+            self.assertEqual(bot.archive_issue,"ARCHIVE_ACCESS")
+            req=channel_request(ARCHIVE_REQUEST_ID,archive=True)
+            self.assertTrue(req["bot_administrator_rights"]["can_post_messages"])
+            self.assertFalse(req["bot_administrator_rights"]["can_delete_messages"])
+            self.assertEqual(channel_from_message({"forward_origin":{"type":"channel","chat":{"id":-10012345}}}),"-10012345")
+            self.assertEqual(channel_from_message({"text":"-10012345"}),"-10012345")
+            bot.office_screens[9]="archive_manual"
+            bot.select_archive=AsyncMock()
+            bot.api=AsyncMock()
+            await bot.handle({"message":{"chat":{"type":"private","id":9},"text":"-10012345","message_id":7}})
+            bot.select_archive.assert_awaited_once_with(9,{"request_id":ARCHIVE_REQUEST_ID,"chat_id":"-10012345"})
+
+    async def test_menu_preserved_on_failed_send_and_restart(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":40})
+            await bot.show_screen(8,"main")
+            restored=Bot(None)
+            self.assertEqual(restored.office_messages[8],40)
+            bot.api=AsyncMock(side_effect=TelegramError(400,"invalid keyboard"))
+            await bot.show_screen(8,"extra")
+            self.assertEqual(bot.office_screens[8],"main")
+            self.assertEqual(bot.office_messages[8],40)
+            bot.api.assert_awaited_once()
+
+    async def test_stale_progress_cancel_isolated(self):
+        from bot_extras import Progress
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,
+        },clear=True):
+            bot=Bot(None);bot.api=AsyncMock(return_value={"message_id":1})
+            p=Progress(bot,8,"download");await p.open()
+            task=AsyncMock()
+            class Active:
+                cancelled=False
+                def done(self):return False
+                def cancel(self):self.cancelled=True
+            active=Active();bot.active_downloads[8]=active
+            await bot.handle_callback({"from":{"id":8},"id":"x","data":"cancel:stale"})
+            self.assertFalse(active.cancelled)
+            await bot.handle_callback({"from":{"id":8},"id":"x","data":"cancel:"+p.token})
+            self.assertTrue(active.cancelled)
+            await p.close()
+            self.assertNotIn(8,bot.progress_tokens)
 
     async def test_private_archive_delivery(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

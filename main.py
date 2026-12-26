@@ -208,6 +208,8 @@ class Bot(OfficeMixin):
         self.history = read_json(self.history_path)
         self.last: dict[int, Source] = {}
         self.active_downloads: dict[int, asyncio.Task] = {}
+        self.progress_tokens = {}
+        self.archive_issue = "ARCHIVE_NOT_SELECTED"
         self.slot = asyncio.Semaphore(1)
         self.archive_ready = False
         self.bot_id = 0
@@ -333,49 +335,63 @@ class Bot(OfficeMixin):
 
     async def check_archive(self, bot_id: int, candidate=None, *, verify_admin=False) -> bool:
         channel = candidate if candidate is not None else self.archive
-        if not channel or str(channel) == str(self.office_settings["subscription"].get("channel_id", "")):
+        def fail(code):
+            self.archive_issue=code
+            LOG.warning("Archive check: %s",code)
             return False
+        if not channel:return fail("ARCHIVE_NOT_SELECTED")
+        if str(channel)==str(self.office_settings["subscription"].get("channel_id","")):
+            return fail("ARCHIVE_SUBSCRIPTION")
         try:
-            chat = await self.api("getChat", {"chat_id": channel})
-            if (chat.get("type") != "channel" or chat.get("username") or chat.get("active_usernames")
-                    or chat.get("has_protected_content")):
-                LOG.warning("Archive needs a private channel with forwarding enabled.")
-                return False
-            membership = await self.api("getChatMember", {"chat_id": channel, "user_id": bot_id})
-            if not (membership.get("status") == "creator" or
-                    membership.get("status") == "administrator" and membership.get("can_post_messages", False)):
-                return False
+            chat=await self.api("getChat",{"chat_id":channel},timeout=12)
+            if chat.get("type")!="channel":return fail("ARCHIVE_TYPE")
+            if chat.get("username") or chat.get("active_usernames"):return fail("ARCHIVE_PUBLIC")
+            if chat.get("has_protected_content"):return fail("ARCHIVE_PROTECTED")
+            member=await self.api("getChatMember",{"chat_id":channel,"user_id":bot_id},timeout=12)
+            if member.get("status") not in {"creator","administrator"} or member.get("status")=="administrator" and not member.get("can_post_messages"):
+                return fail("ARCHIVE_BOT_POST")
             if verify_admin:
-                owner = await self.api("getChatMember", {"chat_id": channel, "user_id": self.admin})
-                if owner.get("status") not in {"administrator", "creator"}:
-                    return False
+                owner=await self.api("getChatMember",{"chat_id":channel,"user_id":self.admin},timeout=12)
+                if owner.get("status") not in {"administrator","creator"}:return fail("ARCHIVE_ADMIN")
+            self.archive_issue=""
             return True
-        except Exception as exc:
-            LOG.warning("Archive unavailable: %s", type(exc).__name__)
-            return False
+        except TelegramError as exc:
+            return fail("ARCHIVE_ACCESS" if exc.code in {400,403} else "ARCHIVE_NETWORK")
+        except Exception:
+            return fail("ARCHIVE_NETWORK")
 
     async def select_archive(self, user: int, shared: dict) -> None:
-        if not self.admin or user != self.admin or shared.get("request_id") != ARCHIVE_REQUEST_ID:
-            return
-        ui = UI[self.language(user)]
-        candidate = str(shared.get("chat_id", ""))
-        if candidate == str(self.office_settings["subscription"].get("channel_id", "")):
-            await self.show_screen(user,"archive",ui["pick_bad"])
-            return
-        if self.archive_env and self.archive_env != candidate:
-            await self.show_screen(user,"archive",ui["env_fixed"])
-            return
+        if not self.admin or user!=self.admin or shared.get("request_id")!=ARCHIVE_REQUEST_ID:return
+        ui=UI[self.language(user)]
+        candidate=str(shared.get("chat_id",""))
+        if candidate==str(self.office_settings["subscription"].get("channel_id","")):
+            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_SUBSCRIPTION"));return
+        if self.archive_env and self.archive_env!=candidate:
+            await self.show_screen(user,"archive",ui["env_fixed"]);return
         if not candidate.startswith("-100") or not candidate[1:].isdigit():
-            await self.show_screen(user,"archive",ui["pick_bad"])
-            return
-        identity = await self.api("getMe")
-        if not await self.check_archive(int(identity["id"]), candidate, verify_admin=True):
-            await self.show_screen(user,"archive",ui["pick_bad"])
-            return
-        atomic_json(self.archive_path, {"channel_id": candidate})
-        self.archive = candidate
-        self.archive_ready = True
+            await self.show_screen(user,"archive",self.archive_hint(user,"ARCHIVE_ID"));return
+        identity=await self.api("getMe")
+        if not await self.check_archive(int(identity["id"]),candidate,verify_admin=True):
+            reason=self.archive_issue
+            await self.record_error(user,"archive_setup",MediaError("Archive setup failed","archive_config",reason=reason))
+            await self.show_screen(user,"archive",self.archive_hint(user,reason));return
+        atomic_json(self.archive_path,{"channel_id":candidate})
+        self.archive=candidate
+        self.archive_ready=True
         await self.show_screen(user,"archive",ui["pick_ok"])
+        # Only previously unsent groups, bounded to avoid flooding a new archive.
+        pending=[item for item in sorted(self.errors.values(),key=lambda e:e.get("time",0),reverse=True) if item.get("archived_count",0)<item.get("count",1)][:10]
+        if pending:asyncio.create_task(self.flush_archive_errors(candidate,pending))
+
+    async def flush_archive_errors(self,channel,items):
+        try:
+            if self.bot_id and not await self.check_archive(self.bot_id,channel):return
+            for item in items:
+                if str(self.archive)!=str(channel) or not self.archive_ready:return
+                await self.send_archive_error(item)
+            atomic_json(self.errors_path,self.errors)
+        except Exception:
+            LOG.warning("Deferred archive diagnostics could not be saved")
 
     async def publish_media(self, user: int, path: Path, work: Path) -> None:
         await report_progress("inspect", None)
@@ -724,6 +740,7 @@ class Bot(OfficeMixin):
                 "public_ref": public_ref,
                 "request": request[:150], "trace": safe_traceback(exc),
                 "count": count, "time": int(time.time())}
+        item["archived_count"]=int(previous.get("archived_count",0))
         self.errors[key] = item
         if len(self.errors) > 200:
             for old, _ in sorted(self.errors.items(), key=lambda entry: entry[1].get("time", 0))[:-200]:
@@ -732,18 +749,24 @@ class Bot(OfficeMixin):
             atomic_json(self.errors_path, self.errors)
         except OSError:
             LOG.warning("Cannot write diagnostics")
-        if self.archive_ready and (count == 1 or count & (count - 1) == 0):
+        if self.archive_ready and (count == 1 or count & (count - 1) == 0 or not item["archived_count"]):
             if self.bot_id and not await self.check_archive(self.bot_id):
-                self.archive_ready = False
+                self.archive_ready=False
                 return
-            try:
-                import html
-                summary = self.error_summary(item)
-                await self.api("sendMessage", {"chat_id": self.archive,
-                    "text": "<pre>"+html.escape(summary[:3500])+"</pre>", "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": [[{"text": "📋 Qátelikti kóshiriw / Copy error", "callback_data": "err:"+item["id"]}]]}})
-            except Exception as notify_error:
-                LOG.warning("Archive diagnostic unavailable: %s", type(notify_error).__name__)
+            await self.send_archive_error(item)
+            try:atomic_json(self.errors_path,self.errors)
+            except OSError:LOG.warning("Cannot save archive delivery state")
+
+    async def send_archive_error(self,item):
+        if not self.archive_ready:return
+        try:
+            import html
+            summary=self.error_summary(item)
+            await self.api("sendMessage",{"chat_id":self.archive,"text":"<pre>"+html.escape(summary[:3500])+"</pre>","parse_mode":"HTML",
+                "reply_markup":{"inline_keyboard":[[{"text":"📋 Qátelikti kóshiriw / Copy error","callback_data":"err:"+item["id"]}]]}},timeout=10)
+            item["archived_count"]=item.get("count",1)
+        except Exception as exc:
+            LOG.warning("Archive diagnostic unavailable: %s",type(exc).__name__)
 
     @staticmethod
     def error_summary(item: dict) -> str:
@@ -842,12 +865,13 @@ class Bot(OfficeMixin):
             self.languages[str(user)] = data[5:]
             atomic_json(self.languages_path, self.languages)
             await self.welcome(user, callback["from"].get("first_name", ""))
-        elif data == "cancel":
-            task = self.active_downloads.get(user)
-            if task and not task.done():
+        elif data.startswith("cancel:"):
+            # Old or other-chat progress buttons must never cancel a new job.
+            task=self.active_downloads.get(user)
+            if self.progress_tokens.get(user)==data[7:] and task and not task.done():
                 task.cancel()
-            else:
-                await self.tell(user, self.t(user, "none"))
+        elif data=="cancel":
+            pass  # legacy stale progress button; /cancel remains available
         elif data.startswith("err:") and self.admin and user == self.admin:
             item = next((e for e in self.errors.values() if e.get("id") == data[4:]), None)
             if item:

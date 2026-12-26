@@ -1,6 +1,7 @@
 """Localized progress, privacy-safe diagnostics and error messages."""
 from __future__ import annotations
 import time
+import uuid
 import traceback
 from pathlib import Path
 
@@ -99,6 +100,7 @@ class Progress:
     def __init__(self, bot, user, service):
         self.bot, self.user, self.service = bot, user, service
         self.message_id = None
+        self.token=uuid.uuid4().hex[:16]
         self.stage, self.percent, self.last = None, 0, 0.
         self.shown = 0
         self.current_stage = "working"
@@ -107,10 +109,11 @@ class Progress:
         return f"{max(0,min(100,int(percent or 0)))}%"
 
     def markup(self):
-        return {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel"}]]}
+        return {"inline_keyboard": [[{"text": self.bot.t(self.user,"cancel_button"), "callback_data":"cancel:"+self.token}]]}
 
     async def open(self, queued=False):
         self.current_stage = "queued" if queued else "working"
+        self.bot.progress_tokens[self.user]=self.token
         result = await self.bot.tell(self.user, self.render(self.current_stage, 0), markup=self.markup())
         if isinstance(result, dict):
             self.message_id = result.get("message_id")
@@ -123,6 +126,7 @@ class Progress:
         # the last measured value. Never claim 100 until media is delivered.
         if stage=="complete":
             self.percent=100
+            if self.bot.progress_tokens.get(self.user)==self.token:self.bot.progress_tokens.pop(self.user,None)
         elif percent is not None:
             self.percent=max(self.percent,min(99,max(0,int(percent))))
         now=time.monotonic()
@@ -131,11 +135,12 @@ class Progress:
         self.stage,self.shown,self.last=stage,self.percent,now
         try:
             await self.bot.api("editMessageText", {"chat_id":self.user,"message_id":self.message_id,
-                "text":self.render(stage,self.percent),"reply_markup":self.markup()},timeout=8)
+                "text":self.render(stage,self.percent),"reply_markup":{"inline_keyboard":[]} if stage=="complete" else self.markup()},timeout=8)
         except Exception:
             pass
 
     async def close(self):
+        if self.bot.progress_tokens.get(self.user)==self.token:self.bot.progress_tokens.pop(self.user,None)
         if self.message_id:
             mid,self.message_id=self.message_id,None
             try:

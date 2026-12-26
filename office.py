@@ -3,6 +3,7 @@ No media, credentials or user message contents are retained by this module.
 """
 from __future__ import annotations
 import html
+import asyncio
 import logging
 import shutil
 import time
@@ -22,9 +23,37 @@ LABELS = {
  "ru": {
   "save":"📥 Save","extra":"🧩 Доп. услуги","help":"✉️ Помощь","admin":"⚙️ Админ-офис","archive":"📦 Архивный канал","sub":"🔔 Обязательная подписка","stats":"📊 Статистика","services":"➕ Добавить услугу","choose_sub":"Выбрать канал","toggle":"Вкл. / выкл.","check_sub":"✅ Проверить","new":"➕ Новая услуга","remove":"➖ Удалить услугу","status":"Статус бота","errors":"Ошибки","link":"Отправьте ссылку.","intro":"Загрузка медиа из Instagram, TikTok, YouTube, Telegram и других сайтов. Извлечение аудио, видеосообщения и распознавание музыки.","pick":"Выберите услугу.","support":"Напишите сообщение администратору. Оно будет отправлено администратору.","sent":"Сообщение отправлено администратору.","support_unavailable":"Связь с администратором сейчас недоступна.","need_sub":"Для использования бота подпишитесь на канал, затем проверьте подписку.","sub_bad":"Вы и бот должны быть администраторами канала. Не выбирайте архив. Для закрытого канала боту нужно право приглашать.","sub_ready":"Подписка настроена.","sub_missing":"Сначала выберите канал.","sub_off":"Выключена","sub_on":"Включена","add_prompt":"Название | тип\nТипы: save, audio, note, recognize или https://...\nПример: MP3 | audio","add_bad":"Неверный формат или название занято. Повторите.","added":"Услуга добавлена.","remove_prompt":"Выберите услугу для удаления.","removed":"Услуга удалена.","empty":"Нет услуг.","apology":"Приносим извинения. Проверим проблему и постараемся её устранить.","users":"Пользователи","jobs":"Успешные услуги","downloads":"Загрузки","top":"Самый активный пользователь","ram":"RAM","disk":"Диск","since":"Начало учёта","super":"Super Download","no_source":"Сначала отправьте видео или аудио.","archive_state":"Архив","selected":"Выбран","not_selected":"Не выбран"}
 }
+# Administrator-only setup diagnostics.
+ARCHIVE_HINTS = {
+ "kaa": {"ARCHIVE_NOT_SELECTED":"Arxiv kanalı tańlanbaǵan.","ARCHIVE_PUBLIC":"Arxiv ushın jeke (username joq) kanal kerek.","ARCHIVE_PROTECTED":"Ózińizdiń arxiv kanalıńızda saqlawdı sheklew óshirilgen bolıwı kerek.","ARCHIVE_TYPE":"Tek Telegram kanalın tańlań.","ARCHIVE_ACCESS":"Bot kanalǵa kire almadı. Bottı admin etip qosıń.","ARCHIVE_BOT_POST":"Botqa post jiberiw ruqsatın beriń.","ARCHIVE_ADMIN":"Siz bul kanal admini bolıwıńız kerek.","ARCHIVE_SUBSCRIPTION":"Arxiv hám májbúriy aǵzalıq kanalları bólek bolıwı kerek.","ARCHIVE_NETWORK":"Telegram menen baylanıs waqtınsha úzildi.","ARCHIVE_ID":"Kanal ID nadurıs."},
+ "uz": {"ARCHIVE_NOT_SELECTED":"Arxiv kanali tanlanmagan.","ARCHIVE_PUBLIC":"Arxiv uchun yopiq, ochiq username bo‘lmagan kanal kerak.","ARCHIVE_PROTECTED":"O‘zingizning arxiv kanalingizda saqlashni cheklash sozlamasi o‘chirilgan bo‘lishi kerak.","ARCHIVE_TYPE":"Telegram kanalini tanlang.","ARCHIVE_ACCESS":"Bot kanalga kira olmadi. Botni kanalga admin qilib qo‘shing.","ARCHIVE_BOT_POST":"Botga post yuborish huquqini bering.","ARCHIVE_ADMIN":"Siz ushbu kanal administratori bo‘lishingiz kerak.","ARCHIVE_SUBSCRIPTION":"Arxiv va majburiy obuna kanallari alohida bo‘lishi kerak.","ARCHIVE_NETWORK":"Telegram bilan aloqa vaqtincha uzildi.","ARCHIVE_ID":"Kanal ID noto‘g‘ri."},
+ "ru": {"ARCHIVE_NOT_SELECTED":"Архивный канал не выбран.","ARCHIVE_PUBLIC":"Нужен закрытый канал без публичного имени.","ARCHIVE_PROTECTED":"В собственном архивном канале отключите ограничение сохранения контента.","ARCHIVE_TYPE":"Выберите канал Telegram.","ARCHIVE_ACCESS":"У бота нет доступа к каналу. Добавьте бота администратором.","ARCHIVE_BOT_POST":"Дайте боту право публикации.","ARCHIVE_ADMIN":"Вы должны быть администратором этого канала.","ARCHIVE_SUBSCRIPTION":"Архив и обязательная подписка должны быть разными каналами.","ARCHIVE_NETWORK":"Временная ошибка связи с Telegram.","ARCHIVE_ID":"Неверный ID канала."}
+}
+for lang,extra in {
+ "kaa":{"manual":"Kanal ID / post arqalı","manual_prompt":"Kanalıńızdan posttı forward etiń yamasa -100... ID jiberiń.","sub_check_error":"Aǵzalıqtı tekseriw waqtınsha múmkin emes. Keyinirek urınıń."},
+ "uz":{"manual":"Kanal ID / post orqali","manual_prompt":"Kanalingizdan postni forward qiling yoki -100... ID yuboring.","sub_check_error":"Obunani hozir tekshirib bo‘lmadi. Birozdan keyin qayta urining."},
+ "ru":{"manual":"Через ID / пост","manual_prompt":"Перешлите пост из своего канала или отправьте ID -100...","sub_check_error":"Не удалось проверить подписку. Повторите немного позже."}
+}.items(): LABELS[lang].update(extra)
+
+def channel_request(request_id,*,archive):
+    rights={name:False for name in ("is_anonymous","can_delete_messages","can_manage_video_chats","can_restrict_members","can_promote_members","can_change_info","can_invite_users","can_post_stories","can_edit_stories","can_delete_stories","can_edit_messages","can_send_welcome_messages")}
+    rights.update(can_manage_chat=True,can_post_messages=archive,can_invite_users=not archive)
+    request={"request_id":request_id,"chat_is_channel":True,"user_administrator_rights":{**rights,"can_promote_members":True},"bot_administrator_rights":rights,"request_title":True}
+    if archive:request["chat_has_username"]=False
+    return request
+
+def channel_from_message(message):
+    origin=message.get("forward_origin") or {}
+    if origin.get("type")=="channel":
+        candidate=str((origin.get("chat") or {}).get("id",""))
+    else:
+        old=message.get("forward_from_chat") or {}
+        candidate=str(old.get("id","")) if old.get("type")=="channel" else str(message.get("text","")).strip()
+    return candidate if re.fullmatch(r"-100[0-9]{1,13}",candidate) else ""
+
 LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "Qaraqalpaqsha":"kaa", "Русский":"ru"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors"}
+ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -67,21 +96,38 @@ class OfficeMixin:
         self._archive_request = archive_request
         self.office_path = self.data/"office_settings.json"
         self.office_settings = read_json(self.office_path)
-        self.office_settings.setdefault("subscription", {})
-        self.office_settings.setdefault("services", {})
+        sub=self.office_settings.get("subscription")
+        if not isinstance(sub,dict):sub={}
+        if not re.fullmatch(r"-100[0-9]{1,13}",str(sub.get("channel_id",""))) or not str(sub.get("join_url","")).startswith("https://t.me/"):
+            sub={}
+        self.office_settings["subscription"]=sub
+        services=self.office_settings.get("services")
+        self.office_settings["services"]={k:v for k,v in services.items() if isinstance(k,str) and isinstance(v,str)} if isinstance(services,dict) else {}
         self.stats_path = self.data/"office_stats.json"
         self.stats = read_json(self.stats_path)
-        self.stats.setdefault("since",int(time.time()))
-        self.stats.setdefault("users",{})
-        self.stats.setdefault("platforms",{})
-        self.stats.setdefault("jobs",0)
+        for key in ("users","platforms"):
+            raw_stats=self.stats.get(key)
+            self.stats[key]={str(k):v for k,v in raw_stats.items() if isinstance(v,int) and not isinstance(v,bool) and v>=0} if isinstance(raw_stats,dict) else {}
+        for key,default in (("since",int(time.time())),("jobs",0)):
+            if not isinstance(self.stats.get(key),int) or self.stats[key]<0:self.stats[key]=default
         for uid in list(self.languages)+list(self.last)+[e.get("user") for e in self.errors.values() if isinstance(e,dict)]:
             if str(uid).isdigit():
                 self.stats["users"].setdefault(str(uid),0)
         self.office_screens = {}
-        self.office_messages = {}
+        self.office_message_path=self.data/"office_ui.json"
+        raw=read_json(self.office_message_path)
+        self.office_messages={int(k):v for k,v in raw.items() if str(k).isdigit() and isinstance(v,int) and v>0}
+        self.office_locks={}
         self.support_last = {}
         self.pending_tool = {}
+
+    def archive_hint(self,user,reason=None):
+        code=reason or getattr(self,"archive_issue","ARCHIVE_NOT_SELECTED")
+        return ARCHIVE_HINTS[self.language(user)].get(code,ARCHIVE_HINTS[self.language(user)]["ARCHIVE_NETWORK"])
+
+    def save_ui_messages(self):
+        try:self._office_save(self.office_message_path,{str(k):v for k,v in self.office_messages.items()})
+        except OSError:LOG.warning("Could not save menu message references")
 
     def office_label(self,user,key):
         return LABELS[self.language(user)].get(key,key)
@@ -140,10 +186,9 @@ class OfficeMixin:
         elif screen=="admin":
             rows=[[l("archive"),l("sub")],[l("stats"),l("services")]]
         elif screen=="archive":
-            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":{"request_id":self._archive_request,"chat_is_channel":True,"chat_has_username":False,"bot_is_member":True}}],
-                  [l("status"),l("errors")]]
+            rows=[[{"text":self._office_old_ui[self.language(user)]["archive"],"request_chat":channel_request(self._archive_request,archive=True)}],[l("manual")],[l("status"),l("errors")]]
         elif screen=="subscription":
-            rows=[[{"text":l("choose_sub"),"request_chat":{"request_id":SUB_REQUEST_ID,"chat_is_channel":True,"bot_is_member":True}}],[l("toggle")]]
+            rows=[[{"text":l("choose_sub"),"request_chat":channel_request(SUB_REQUEST_ID,archive=False)}],[l("manual")],[l("toggle")]]
         elif screen=="services":
             rows=[[l("new")],[l("remove")]]
         elif screen=="remove_service":
@@ -161,28 +206,35 @@ class OfficeMixin:
             except Exception:pass
 
     async def clear_screen(self,user):
-        mid=self.office_messages.pop(user,None)
-        await self.delete_ui_message(user,mid)
+        async with self.office_locks.setdefault(user,asyncio.Lock()):
+            mid=self.office_messages.pop(user,None)
+            if mid:self.save_ui_messages()
+            await self.delete_ui_message(user,mid)
 
     async def show_screen(self,user,screen,text=None,*,greet=False):
         if screen in ADMIN_SCREENS and not self.is_admin(user):screen="main"
-        self.office_screens[user]=screen
-        if screen!="waiting":self.pending_tool.pop(user,None)
         l=lambda k:self.office_label(user,k)
         if text is None:
             text={"main":l("intro"),"save":l("pick"),"extra":l("pick"),"result":self.t(user,"done"),
                   "language":"Til / Til tańlań / Язык","admin":l("admin"),"support":l("support"),"waiting":l("link"),
                   "services":l("services"),"add_service":l("add_prompt"),"remove_service":l("remove_prompt"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
-                  "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else l("not_selected")),
+                  "archive":f'{l("archive_state")}: '+(l("selected") if self.archive_ready else self.archive_hint(user)),
+                  "archive_manual":l("manual_prompt"),"subscription_manual":l("manual_prompt"),
                   "subscription":f'{l("sub")}: '+(l("sub_on") if self.office_settings["subscription"].get("enabled") else l("sub_off"))
                   }.get(screen,l("pick"))
         if greet:
             text="<b>"+GREETING+"</b>\n\n"+html.escape(text)
-        await self.clear_screen(user)
-        msg=await self.tell(user,text,markup=self.office_keyboard(user,screen),parse_mode="HTML" if greet else None)
-        if isinstance(msg,dict) and isinstance(msg.get("message_id"),int):
-            self.office_messages[user]=msg["message_id"]
+        async with self.office_locks.setdefault(user,asyncio.Lock()):
+            previous=self.office_messages.get(user)
+            msg=await self.tell(user,text,markup=self.office_keyboard(user,screen),parse_mode="HTML" if greet else None)
+            if msg is None:return
+            self.office_screens[user]=screen
+            if screen!="waiting":self.pending_tool.pop(user,None)
+            if isinstance(msg,dict) and isinstance(msg.get("message_id"),int):
+                self.office_messages[user]=msg["message_id"]
+                self.save_ui_messages()
+                if previous!=msg["message_id"]:await self.delete_ui_message(user,previous)
 
     async def subscription_allowed(self,user,*,show=True):
         sub=self.office_settings["subscription"]
@@ -192,6 +244,8 @@ class OfficeMixin:
             if membership_ok(member):return True
         except Exception:
             LOG.warning("Mandatory subscription membership check failed")
+            if show:await self.show_screen(user,"subscribe",self.office_label(user,"sub_check_error")+"\n\n"+str(sub.get("join_url","")))
+            return False
         if show:
             await self.show_screen(user,"subscribe",self.office_label(user,"need_sub")+"\n\n"+str(sub.get("join_url","")))
         return False
@@ -230,7 +284,16 @@ class OfficeMixin:
             await self.delete_ui_message(user,message.get("message_id"))
             await self.select_subscription(user,shared)
             return True
-        if message.get("chat_shared") or not message.get("text"):return False
+        if message.get("chat_shared"):return False
+        if screen in {"archive_manual","subscription_manual"} and self.is_admin(user) and text!=self.t(user,"menu") and command not in {"/start","/menu","/admin"}:
+            candidate=channel_from_message(message)
+            if not candidate:
+                await self.show_screen(user,screen,self.office_label(user,"manual_prompt"));return True
+            if message.get("text"):await self.delete_ui_message(user,message.get("message_id"))
+            if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
+            else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
+            return True
+        if not message.get("text"):return False
         if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
             if text and message.get("text"):await self.delete_ui_message(user,message.get("message_id"))
             if str(user) not in self.languages:await self.show_screen(user,"language",greet=True)
@@ -250,13 +313,13 @@ class OfficeMixin:
         # Only textual messages may be menu presses; never delete user media.
         if not message.get("text"):
             return False
-        keys={v[k]:k for v in LABELS.values() for k in ("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors")}
+        keys={v[k]:k for v in LABELS.values() for k in ("save","extra","help","admin","archive","sub","stats","services","toggle","check_sub","new","remove","status","errors","manual")}
         action=keys.get(text)
         if command in {"/admin","/status","/errors","/help"}:
             action={"/admin":"admin","/status":"status","/errors":"errors","/help":"help"}[command]
         if action or text in PLATFORMS:
             await self.delete_ui_message(user,message.get("message_id"))
-            if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors"} and not self.is_admin(user):
+            if action in {"admin","archive","sub","stats","services","toggle","new","remove","status","errors","manual"} and not self.is_admin(user):
                 await self.show_screen(user,"main")
                 return True
             if action in {"save","extra"} or text in PLATFORMS:
@@ -269,6 +332,7 @@ class OfficeMixin:
                 if self.bot_id:self.archive_ready=await self.check_archive(self.bot_id)
                 await self.show_screen(user,"archive")
             elif action=="sub":await self.show_screen(user,"subscription")
+            elif action=="manual":await self.show_screen(user,"subscription_manual" if screen=="subscription" else "archive_manual")
             elif action=="stats":await self.show_screen(user,"stats")
             elif action=="services":await self.show_screen(user,"services")
             elif action=="new":await self.show_screen(user,"add_service")
@@ -284,7 +348,7 @@ class OfficeMixin:
             elif action=="status":
                 identity=await self.api("getMe");self.archive_ready=await self.check_archive(int(identity["id"]))
                 ram,disk=resources(self.data)
-                await self.show_screen(user,"archive",f'Telegram API: OK\n{l("archive_state")}: {self.archive_ready}\nRAM: {ram}\nDisk: {disk}')
+                await self.show_screen(user,"archive",f'Telegram API: OK\n{l("archive_state")}: {l("selected") if self.archive_ready else self.archive_hint(user)}\nRAM: {ram}\nDisk: {disk}')
             elif action=="errors":
                 items=sorted(self.errors.values(),key=lambda e:e.get("time",0),reverse=True)[:3]
                 await self.show_screen(user,"admin_errors","\n\n".join(self.error_summary(x) for x in items)[:3600] or l("empty"))
