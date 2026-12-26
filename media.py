@@ -120,12 +120,15 @@ async def ensure_iphone_video(source: Path, work: Path, max_bytes: int, timeout:
 
 
 class MediaError(Exception):
-    def __init__(self, message: str, code: str = "media_error"):
+    def __init__(self, message: str, code: str = "media_error", *, stage: str = "", reason: str = "", exit_code: int | None = None):
         super().__init__(message)
         self.code = code
+        self.stage = stage
+        self.reason = reason
+        self.exit_code = exit_code
 
 
-def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
+def _classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     # Classify only; never expose arbitrary subprocess text, URLs, or credentials.
     value = stderr.lower()
     if not downloader:
@@ -149,6 +152,34 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     if any(x in value for x in ("javascript runtime", "js runtime", "challenge solving")):
         return MediaError("Sayt media formatini aniqlash uchun JavaScript talab qildi.", "runtime")
     return MediaError("Media tayyorlanmadi. Havola ochiq, ruxsatli va ishlaydigan ekanini tekshiring.", "extractor")
+
+
+def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
+    """Keep stable reason identifiers, not arbitrary stdout/stderr with secrets."""
+    error = _classify_worker_error(stderr, downloader)
+    lower = stderr.lower()
+    rules = [
+        ("ANONYMOUS_RATE_LIMIT", ("exceeded the rate-limit", "rate-limit for accessing", "rate limit for accessing")),
+        ("LOGIN_REDIRECT", ("redirected to the login page", "locked behind the login page")),
+        ("BOT_VERIFICATION_REQUIRED", ("sign in to confirm", "not a bot")),
+        ("RESTRICTED_VIDEO", ("restricted video", "private video")),
+        ("LOGIN_REQUIRED", ("login required", "log in", "login to", "requires authentication", "authentication required", "cookies are required")),
+        ("HTTP_429", ("http error 429", "too many requests")),
+        ("HTTP_403", ("http error 403", "access denied", "forbidden")),
+        ("HTTP_404", ("http error 404", "not found")),
+        ("FORMAT_UNAVAILABLE", ("requested format is not available", "no video formats", "no suitable format")),
+        ("FILE_TOO_LARGE", ("max-filesize", "file is larger", "file too large")),
+        ("CONNECTION_RESET", ("connection reset", "connection refused", "network is unreachable")),
+        ("TIMEOUT", ("timed out", "timeout")),
+        ("UNAVAILABLE", ("video is unavailable", "has been removed", "unsupported url")),
+        ("JS_RUNTIME_REQUIRED", ("javascript runtime", "js runtime", "challenge solving")),
+        ("INVALID_MEDIA", ("invalid data found", "invalid argument", "moov atom not found")),
+        ("NO_AUDIO_STREAM", ("matches no streams", "does not contain any stream")),
+        ("DISK_FULL", ("no space left on device",)),
+        ("HTTP_500", ("http error 500",)),
+    ]
+    error.reason = next((name for name, phrases in rules if any(s in lower for s in phrases)), error.code.upper())
+    return error
 
 
 def node_runtime() -> str | None:
@@ -179,7 +210,7 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def extract_url(text: str) -> str | None:
-    match = re.search(r"https?://[^\s<>]+", text or "", re.I)
+    match = re.search(r"https?://[^\s<>\u200b\u200c\u200d\uFEFF]+", text or "", re.I)
     return match.group().rstrip(".,);]") if match else None
 
 
@@ -289,6 +320,8 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, 
                       stdout_path: Path | None = None, stage: str = "worker") -> None:
     """Kill the complete child process group on timeout, cancellation, or disk overflow."""
     error_log = work / "worker.stderr"
+    if stage == "worker":
+        stage = "platform_download" if "yt_dlp" in args[:4] else ("recognition" if any("recognizer.py" in a for a in args[:3]) else "convert")
     with error_log.open("wb") as log, (stdout_path.open("wb") if stdout_path else nullcontext(None)) as captured:
         if stdout_path:
             stdout_path.chmod(0o600)
@@ -333,8 +366,13 @@ async def run_bounded(args: list[str], work: Path, limit: int, timeout: int, *, 
                 # failure is a separate merge/network issue. Classify fatal lines first.
                 fatal = "\n".join(line for line in stderr.splitlines() if "ERROR:" in line.upper())
                 error = classify_worker_error(fatal or stderr, "yt_dlp" in args[:4])
-                LOG.warning("%s failed: %s (exit %s)", stage, error.code, proc.returncode)
+                error.stage, error.exit_code = stage, proc.returncode
+                LOG.warning("%s failed: %s / %s (exit %s)", stage, error.code, error.reason, proc.returncode)
                 raise error
+        except MediaError as exc:
+            if not exc.stage:
+                exc.stage = stage
+            raise
         finally:
             if not waiter.done():
                 await stop_process(proc)
@@ -468,8 +506,10 @@ async def download_direct(url: str, work: Path, *, max_bytes: int, seconds: int,
 def is_instagram_post(url: str) -> bool:
     try:
         parts = urlsplit(url)
-        return (parts.hostname or "").lower() in {"instagram.com", "www.instagram.com", "m.instagram.com"} and bool(
-            re.fullmatch(r"/(?:reel|p|tv)/[A-Za-z0-9_-]+/?", parts.path))
+        host = (parts.hostname or "").lower().rstrip(".")
+        # Include shared/redirected public post URLs, not just canonical reels.
+        # The metadata validator still rejects non-video/private/DRM results.
+        return host in {"instagram.com", "www.instagram.com", "m.instagram.com"} and bool(parts.path.strip("/")) and not parts.path.startswith(("/accounts/", "/direct/"))
     except ValueError:
         return False
 
@@ -507,6 +547,7 @@ async def extract_instagram_info(url: str, attempt: Path, selector: str, seconds
            "--no-playlist", "--no-cache-dir", "--socket-timeout", "20", "--retries", "1",
            "--extractor-retries", "1", "--match-filter", f"!is_live & duration <=? {seconds}",
            "--format", selector, "--output", str(attempt / "media.%(ext)s"), "--", url]
+    await report_progress("instagram_metadata", None)
     await run_bounded(cmd, attempt, 4 * MIB, min(70, timeout), stdout_path=path, stage="instagram_metadata")
     try:
         info = json.loads(path.read_text(encoding="utf-8"))
@@ -514,6 +555,7 @@ async def extract_instagram_info(url: str, attempt: Path, selector: str, seconds
     except (OSError, ValueError, TypeError) as exc:
         raise MediaError("Instagram media ma’lumotlarini tekshirib bo‘lmadi.", "format") from exc
     LOG.info("Instagram public metadata selected; starting media transfer")
+    await report_progress("instagram_transfer", 0)
     return path
 
 

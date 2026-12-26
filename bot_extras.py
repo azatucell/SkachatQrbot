@@ -37,6 +37,47 @@ def error_text(lang, code):
     item = ERRORS.get(code, ERRORS["media_error"])
     return item[{"kaa":0,"uz":1,"ru":2}.get(lang,1)]
 
+STAGES = {
+ "working": ("Tayarlaw", "Tayyorlash", "Подготовка"),
+ "instagram_metadata": ("Instagram jazbası maǵlıwmatın alıw", "Instagram post maʼlumotlarini olish", "Получение данных поста Instagram"),
+ "instagram_transfer": ("Instagram video/audio faylın júklew", "Instagram video/audio faylini yuklash", "Загрузка видео/аудио Instagram"),
+ "platform_download": ("Sayttan media alıw", "Saytdan media olish", "Получение медиа с сайта"),
+ "download": ("Fayldı júklew", "Faylni yuklash", "Загрузка файла"),
+ "inspect": ("Fayldı tekseriw", "Faylni tekshirish", "Проверка файла"),
+ "convert": ("FFmpeg formatlaw", "FFmpeg orqali formatlash", "Преобразование FFmpeg"),
+ "upload": ("Telegramǵa jiberiw", "Telegramga yuborish", "Отправка в Telegram"),
+ "telegram_fetch": ("Telegram faylın alıw", "Telegram faylini olish", "Получение файла Telegram"),
+ "recognition": ("Shazam qosıqtı tanıw", "Shazam orqali qo‘shiqni tanish", "Распознавание Shazam"),
+ "recognize": ("Qosıqtı tanıw", "Qo‘shiqni tanish", "Распознавание песни"),
+ "queued": ("Náwbet", "Navbat", "Очередь"),
+}
+REASONS = {
+ "ANONYMOUS_RATE_LIMIT":("Sayt esapsız kiriw ushın soraw shegin qoydı.", "Sayt akkauntsiz so‘rovlarga vaqtincha limit qo‘ydi.", "Сайт ограничил количество анонимных запросов."),
+ "LOGIN_REDIRECT":("Sayt sorawdı login betine baǵdarladı.", "Sayt so‘rovni login sahifasiga yo‘naltirdi.", "Сайт перенаправил запрос на страницу входа."),
+ "LOGIN_REQUIRED":("Sayt akkauntqa kiriwdi talap etedi.", "Sayt akkauntga kirishni talab qildi.", "Сайт потребовал вход в аккаунт."),
+ "BOT_VERIFICATION_REQUIRED":("Sayt bot emesligińizdi tastıyıqlawdı talap etti.", "Sayt bot emasligingizni tasdiqlashni talab qildi.", "Сайт потребовал подтверждение, что запрос не от бота."),
+ "RESTRICTED_VIDEO":("Videoǵa kiriw sheklengen.", "Video uchun kirish huquqi cheklangan.", "Доступ к видео ограничен."),
+ "HTTP_403":("HTTP 403 Forbidden: server ruqsat bermedi.", "HTTP 403 Forbidden: server ruxsat bermadi.", "HTTP 403 Forbidden: сервер отказал в доступе."),
+ "HTTP_429":("HTTP 429: sorawlar júdá kóp.", "HTTP 429: juda ko‘p so‘rov yuborilgan.", "HTTP 429: слишком много запросов."),
+ "HTTP_404":("HTTP 404: tabılmadı.", "HTTP 404: topilmadi.", "HTTP 404: не найдено."),
+ "CONNECTION_RESET":("Server menen baylanıs úzildi.", "Server bilan aloqa uzildi.", "Соединение с сервером прервано."),
+ "FORMAT_UNAVAILABLE":("Soraw etilgen media formatı joq.", "So‘ralgan media formati mavjud emas.", "Запрошенный формат недоступен."),
+ "FILE_TOO_LARGE":("Fayl hajmi shekten úlken.", "Fayl hajmi limitdan katta.", "Файл превышает лимит."),
+ "INVALID_MEDIA":("Nadurıs yamasa tolıq emes media.", "Media fayli yaroqsiz yoki to‘liq emas.", "Медиафайл повреждён или неполный."),
+ "DISK_FULL":("Diskte bos orın joq.", "Diskda bo‘sh joy yo‘q.", "Нет свободного места на диске."),
+}
+def stage_text(lang, stage):
+    return STAGES.get(stage, STAGES["working"])[{"kaa":0,"uz":1,"ru":2}.get(lang,1)]
+
+def format_job_error(lang, service, request, stage, code, reason, exit_code=None):
+    i={"kaa":0,"uz":1,"ru":2}.get(lang,1)
+    label = next((name for domain,name in (("instagram.com","Instagram"),("tiktok.com","TikTok"),("youtube.com","YouTube"),("youtu.be","YouTube"),("t.me","Telegram")) if request==domain or request.endswith("."+domain)), {"audio":"MP3 Audio","note":"Video Note","recognize":"Shazam","telegram_file":"Telegram","archive":"Archive"}.get(service,"SkachatQr"))
+    detail=REASONS.get(reason)
+    specific=detail[i] if detail else error_text(lang,code)
+    headings=(("Basqısh","Sebep","Kod"),("Bosqich","Sabab","Kod"),("Этап","Причина","Код"))[i]
+    tech=f"{code.upper()} / {reason}" + (f" / exit={exit_code}" if exit_code is not None else "")
+    return f"⚠️ {label}\n{headings[0]}: {stage_text(lang,stage)}\n{headings[1]}: {specific}\n{headings[2]}: {tech}"
+
 def progress_bar(percent):
     n = min(10, max(0, int(percent)//10))
     return "█"*n + "░"*(10-n)
@@ -51,10 +92,11 @@ class Progress:
         self.bot, self.user, self.service = bot, user, service
         self.message_id = None
         self.stage, self.percent, self.last = None, None, 0.
+        self.current_stage = "working"
 
     def render(self, stage, percent):
         service = {"download":"📥 SkachatQr", "audio":"🎧 Audio", "note":"🎥 Video", "recognize":"🎵 Shazam", "telegram_file":"📥 Telegram"}.get(self.service, "SkachatQr")
-        label = self.bot.t(self.user, stage)
+        label = stage_text(self.bot.language(self.user),stage) if stage in STAGES else self.bot.t(self.user,stage)
         if percent is None:
             return service + "\n" + label
         percent = min(100, max(0, int(percent)))
@@ -68,6 +110,7 @@ class Progress:
             self.message_id = result.get("message_id")
 
     async def update(self, stage, percent=None, force=False):
+        self.current_stage = stage
         if not self.message_id:
             return
         now = time.monotonic()

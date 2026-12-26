@@ -72,3 +72,5 @@ Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga
 - Instagram/TikTok share URL tracking parametrlari olib tashlanadi. Uzilib qolgan tarmoq so‘rovi bir marta xuddi shu sifatda qayta uriniladi; ochiq rate-limit va login cheklovlari qayta urinish bilan chetlab o‘tilmaydi.
 
 - Instagram ochiq postlari uchun metadata bir marta olinadi; yt-dlp `--load-info-json` orqali o‘sha tekshirilgan natijadan faylni oladi. Faqat ochiq Instagram CDN manbalari ishlatiladi; metadata fayli vaqtinchalik va maxfiy. Login talab qilingan yoki DRM/yopiq postlar chetlab o‘tilmaydi.
+
+- Har bir xatoda platforma, bosqich, aniq tasniflangan sabab va texnik kod chiqariladi. Admin diagnostikasida sabab, subprocess exit code va bosqich saqlanadi. Secret, cookie, signed URL, traceback va maxfiy qiymatlar oddiy foydalanuvchi xabariga yuborilmaydi. Instagram share redirect havolalari ham metadata bosqichida tekshiriladi.

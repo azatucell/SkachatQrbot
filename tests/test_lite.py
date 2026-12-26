@@ -80,6 +80,8 @@ class URLTests(unittest.TestCase):
     def test_platform_share_url_cleanup(self):
         self.assertEqual(normalize_platform_url("https://www.instagram.com/reel/Ab_C12/?igsh=tracking"),"https://www.instagram.com/reel/Ab_C12/")
         self.assertTrue(is_instagram_post("https://www.instagram.com/reel/Ab_C12/"))
+        self.assertTrue(is_instagram_post("https://www.instagram.com/share/reel/ABC123/"))
+        self.assertFalse(is_instagram_post("https://www.instagram.com/accounts/login/"))
         self.assertEqual(normalize_platform_url("https://www.tiktok.com/@example/video/12345?share_token=x"),"https://www.tiktok.com/@example/video/12345")
         self.assertEqual(normalize_platform_url("https://youtube.com/watch?v=abc&list=xyz"),"https://youtube.com/watch?v=abc&list=xyz")
         self.assertEqual(normalize_platform_url("https://instagram.com.example.org/reel/abc/?igsh=x"),"https://instagram.com.example.org/reel/abc/?igsh=x")
@@ -93,6 +95,16 @@ class URLTests(unittest.TestCase):
     def test_progress_percent(self):
         self.assertEqual(progress_percent("SKACHAT_PROGRESS  47.5%"),47)
         self.assertIsNone(progress_percent("private message"))
+
+    def test_precise_localized_diagnostic(self):
+        from bot_extras import format_job_error
+        error=classify_worker_error("ERROR: request redirected to the login page. https://example.org/secret",True)
+        self.assertEqual(error.reason,"LOGIN_REDIRECT")
+        message=format_job_error("uz","download","www.instagram.com","instagram_metadata",error.code,error.reason,1)
+        self.assertIn("Instagram",message)
+        self.assertIn("LOGIN_REDIRECT",message)
+        self.assertIn("post maʼlumotlarini",message)
+        self.assertNotIn("secret",message)
 
     def test_size_limit(self):
         with tempfile.TemporaryDirectory() as folder:

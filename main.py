@@ -25,7 +25,7 @@ from media import (
     ensure_iphone_video, probe_media, duration_of,
 )
 
-from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar
+from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("skachatqr")
@@ -351,6 +351,7 @@ class Bot:
             return False
 
     async def publish_media(self, user: int, path: Path, work: Path) -> None:
+        await report_progress("inspect", None)
         info = await probe_media(path)
         kind = "video" if any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic") for s in info["streams"]) else "audio"
         if kind == "video":
@@ -399,6 +400,7 @@ class Bot:
             raise
 
     async def get_bot_file(self, source: Source, work: Path) -> Path:
+        await report_progress("telegram_fetch", None)
         # Official cloud Bot API downloads up to 20 MB. Do not read the whole stream into RAM.
         limit = min(self.max_bytes, 20 * MIB)
         if source.file_size > limit:
@@ -609,11 +611,14 @@ class Bot:
 
     async def record_error(self, user: int, service: str, exc: BaseException, request: str = "") -> None:
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
-        key = f"{user}:{service}:{code}"
+        stage = getattr(exc, "stage", "") or ""
+        reason = getattr(exc, "reason", "") or code.upper()
+        key = f"{user}:{service}:{code}:{stage}:{reason}"
         previous = self.errors.get(key) or {}
         count = int(previous.get("count", 0)) + 1
         item = {"id": previous.get("id") or uuid.uuid4().hex[:12], "user": user, "service": service,
-                "code": code, "request": request[:150], "trace": safe_traceback(exc),
+                "code": code, "stage": stage, "reason": reason, "exit_code": getattr(exc,"exit_code",None),
+                "request": request[:150], "trace": safe_traceback(exc),
                 "count": count, "time": int(time.time())}
         self.errors[key] = item
         if len(self.errors) > 200:
@@ -635,7 +640,8 @@ class Bot:
 
     @staticmethod
     def error_summary(item: dict) -> str:
-        return ("Service: {service}\nUser: {user}\nJob: {id}\nRequest: {request}\nError: {code}\nCount: {count}\n{trace}").format(**item)
+        value = {**item, "stage": item.get("stage") or "-", "reason": item.get("reason") or item.get("code"), "exit_code": item.get("exit_code")}
+        return ("Service: {service}\nUser: {user}\nJob: {id}\nRequest: {request}\nStage: {stage}\nError: {code}\nReason: {reason}\nExit: {exit_code}\nCount: {count}\n{trace}").format(**value)
 
     async def run_job(self, user: int, func: Callable[[Path], Awaitable[None]], service: str, request: str = "") -> None:
         progress = Progress(self, user, service)
@@ -655,10 +661,18 @@ class Bot:
         except asyncio.CancelledError:
             await self.tell(user, self.t(user, "cancel"), keyboard=True)
         except Exception as exc:
+            if not getattr(exc, "stage", ""):
+                try:
+                    exc.stage = progress.current_stage or "working"
+                except (AttributeError, TypeError):
+                    pass
             await self.record_error(user, service, exc, request)
             code = exc.code if isinstance(exc, MediaError) else ("timeout" if isinstance(exc, asyncio.TimeoutError) else "telegram" if isinstance(exc, TelegramError) else "media_error")
-            LOG.warning("Media job rejected: %s", code)
-            await self.tell(user, "⚠️ " + error_text(self.language(user), code), keyboard=True)
+            stage = getattr(exc, "stage", "") or progress.current_stage or "working"
+            reason = getattr(exc, "reason", "") or (f"TELEGRAM_{exc.code}" if isinstance(exc, TelegramError) else code.upper())
+            exit_code = getattr(exc, "exit_code", None)
+            LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
+            await self.tell(user, format_job_error(self.language(user), service, request, stage, code, reason, exit_code), keyboard=True)
         finally:
             await progress.close()
 
