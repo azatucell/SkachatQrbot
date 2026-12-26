@@ -74,3 +74,5 @@ Testlar URL, limitlar, bitta jarayonli yuklash, bekor qilish, xususiy kanallarga
 - Instagram ochiq postlari uchun metadata bir marta olinadi; yt-dlp `--load-info-json` orqali o‘sha tekshirilgan natijadan faylni oladi. Faqat ochiq Instagram CDN manbalari ishlatiladi; metadata fayli vaqtinchalik va maxfiy. Login talab qilingan yoki DRM/yopiq postlar chetlab o‘tilmaydi.
 
 - Har bir xatoda platforma, bosqich, aniq tasniflangan sabab va texnik kod chiqariladi. Admin diagnostikasida sabab, subprocess exit code va bosqich saqlanadi. Secret, cookie, signed URL, traceback va maxfiy qiymatlar oddiy foydalanuvchi xabariga yuborilmaydi. Instagram share redirect havolalari ham metadata bosqichida tekshiriladi.
+
+- yt-dlp rasmiy `curl-cffi` qo‘shimcha HTTP transporti standart dependency ichida saqlanadi. Instagramning ommaviy metadata mexanizmi uni zarur bo‘lganda o‘zi ishlatadi; shaxsiy akkaunt cookie yoki login talab qilinmaydi. Bo‘sh metadata javobi va aniq login/obuna cheklovlari alohida tasniflanadi.

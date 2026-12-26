@@ -613,11 +613,13 @@ class Bot:
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
         stage = getattr(exc, "stage", "") or ""
         reason = getattr(exc, "reason", "") or code.upper()
-        key = f"{user}:{service}:{code}:{stage}:{reason}"
+        public_ref = getattr(exc, "public_ref", "") or ""
+        key = f"{user}:{service}:{code}:{stage}:{reason}:{public_ref}"
         previous = self.errors.get(key) or {}
         count = int(previous.get("count", 0)) + 1
         item = {"id": previous.get("id") or uuid.uuid4().hex[:12], "user": user, "service": service,
                 "code": code, "stage": stage, "reason": reason, "exit_code": getattr(exc,"exit_code",None),
+                "public_ref": public_ref,
                 "request": request[:150], "trace": safe_traceback(exc),
                 "count": count, "time": int(time.time())}
         self.errors[key] = item
@@ -640,8 +642,8 @@ class Bot:
 
     @staticmethod
     def error_summary(item: dict) -> str:
-        value = {**item, "stage": item.get("stage") or "-", "reason": item.get("reason") or item.get("code"), "exit_code": item.get("exit_code")}
-        return ("Service: {service}\nUser: {user}\nJob: {id}\nRequest: {request}\nStage: {stage}\nError: {code}\nReason: {reason}\nExit: {exit_code}\nCount: {count}\n{trace}").format(**value)
+        value = {**item, "stage": item.get("stage") or "-", "reason": item.get("reason") or item.get("code"), "exit_code": item.get("exit_code"),"public_ref":item.get("public_ref") or "-"}
+        return ("Service: {service}\nUser: {user}\nJob: {id}\nRequest: {request}\nPublic post: {public_ref}\nStage: {stage}\nError: {code}\nReason: {reason}\nExit: {exit_code}\nCount: {count}\n{trace}").format(**value)
 
     async def run_job(self, user: int, func: Callable[[Path], Awaitable[None]], service: str, request: str = "") -> None:
         progress = Progress(self, user, service)
@@ -672,7 +674,7 @@ class Bot:
             reason = getattr(exc, "reason", "") or (f"TELEGRAM_{exc.code}" if isinstance(exc, TelegramError) else code.upper())
             exit_code = getattr(exc, "exit_code", None)
             LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
-            await self.tell(user, format_job_error(self.language(user), service, request, stage, code, reason, exit_code), keyboard=True)
+            await self.tell(user, format_job_error(self.language(user), service, request, stage, code, reason, exit_code, getattr(exc,"public_ref","")), keyboard=True)
         finally:
             await progress.close()
 

@@ -14,6 +14,7 @@ ERRORS = {
  "protected": ("Bul media qorǵalǵan.", "Bu media himoyalangan. Yuklashga ruxsat yo‘q.", "Материал защищён от пересылки."),
  "telegram_access": ("Kanalǵa kirıw ruqsatı joq. Fayldı jiberiń.", "Bot kanalga kira olmadi. Ruxsatli faylni yuboring.", "Нет доступа к каналу. Отправьте разрешённый файл."),
  "platform_auth": ("Sayt bul serverge kirıwdi shekleydi.", "Sayt hostingdan kirishni cheklayapti yoki hisobga kirishni talab qilyapti.", "Сайт ограничил доступ с сервера или требует вход."),
+ "empty_response": ("Instagram ashıq media maǵlıwmatın qaytarmadı.", "Instagram ochiq media ma’lumotini qaytarmadi.", "Instagram вернул пустые данные о медиа."),
  "platform_rate": ("Sayt ashıq siltemelerge waqtınsha shek qoydı. Keyinirek urınıń.", "Sayt ochiq havolalarga vaqtincha so‘rov limitini qo‘ydi. Keyinroq urinib ko‘ring.", "Сайт временно ограничил запросы к публичным ссылкам. Попробуйте позже."),
  "platform_block": ("Sayt waqtınsha ruqsat bermedi.", "Sayt vaqtincha ruxsat bermadi. Keyinroq urinib ko‘ring.", "Сайт временно ограничил доступ. Попробуйте позже."),
  "unavailable": ("Media tabılmadı yamasa jabıq.", "Media topilmadi, yopiq yoki o‘chirilgan.", "Материал недоступен, закрыт или удалён."),
@@ -52,6 +53,8 @@ STAGES = {
  "queued": ("Náwbet", "Navbat", "Очередь"),
 }
 REASONS = {
+ "INSTAGRAM_EMPTY_RESPONSE": ("Instagram media maǵlıwmatın bos qaytardı; akkaunt talap etiliwi tastıyıqlanbadı.", "Instagram media ma’lumotini bo‘sh qaytardi; login talab qilinishi tasdiqlanmadi.", "Instagram вернул пустые данные; обязательный вход не подтверждён."),
+ "PRIVATE_FOLLOWERS_ONLY": ("Post tek usı akkauntqa jazılǵanlar ushın.", "Post faqat ushbu akkaunt obunachilari uchun.", "Пост доступен только подписчикам этого аккаунта."),
  "ANONYMOUS_RATE_LIMIT":("Sayt esapsız kiriw ushın soraw shegin qoydı.", "Sayt akkauntsiz so‘rovlarga vaqtincha limit qo‘ydi.", "Сайт ограничил количество анонимных запросов."),
  "LOGIN_REDIRECT":("Sayt sorawdı login betine baǵdarladı.", "Sayt so‘rovni login sahifasiga yo‘naltirdi.", "Сайт перенаправил запрос на страницу входа."),
  "LOGIN_REQUIRED":("Sayt akkauntqa kiriwdi talap etedi.", "Sayt akkauntga kirishni talab qildi.", "Сайт потребовал вход в аккаунт."),
@@ -69,14 +72,15 @@ REASONS = {
 def stage_text(lang, stage):
     return STAGES.get(stage, STAGES["working"])[{"kaa":0,"uz":1,"ru":2}.get(lang,1)]
 
-def format_job_error(lang, service, request, stage, code, reason, exit_code=None):
+def format_job_error(lang, service, request, stage, code, reason, exit_code=None, public_ref=""):
     i={"kaa":0,"uz":1,"ru":2}.get(lang,1)
     label = next((name for domain,name in (("instagram.com","Instagram"),("tiktok.com","TikTok"),("youtube.com","YouTube"),("youtu.be","YouTube"),("t.me","Telegram")) if request==domain or request.endswith("."+domain)), {"audio":"MP3 Audio","note":"Video Note","recognize":"Shazam","telegram_file":"Telegram","archive":"Archive"}.get(service,"SkachatQr"))
     detail=REASONS.get(reason)
     specific=detail[i] if detail else error_text(lang,code)
     headings=(("Basqısh","Sebep","Kod"),("Bosqich","Sabab","Kod"),("Этап","Причина","Код"))[i]
     tech=f"{code.upper()} / {reason}" + (f" / exit={exit_code}" if exit_code is not None else "")
-    return f"⚠️ {label}\n{headings[0]}: {stage_text(lang,stage)}\n{headings[1]}: {specific}\n{headings[2]}: {tech}"
+    ref = f"\nPost: {public_ref}" if public_ref else ""
+    return f"⚠️ {label}{ref}\n{headings[0]}: {stage_text(lang,stage)}\n{headings[1]}: {specific}\n{headings[2]}: {tech}"
 
 def progress_bar(percent):
     n = min(10, max(0, int(percent)//10))

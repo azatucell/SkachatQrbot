@@ -126,6 +126,7 @@ class MediaError(Exception):
         self.stage = stage
         self.reason = reason
         self.exit_code = exit_code
+        self.public_ref = ""
 
 
 def _classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
@@ -133,6 +134,12 @@ def _classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     value = stderr.lower()
     if not downloader:
         return MediaError("Media faylini qayta ishlab bo‘lmadi. Fayl formati yoki audio/video yo‘lakchasini tekshiring.", "conversion")
+    # An empty public response is not evidence that the post is definitely private:
+    # yt-dlp appends a generic login hint to this particular error.
+    if "instagram sent an empty media response" in value:
+        return MediaError("Instagram ochiq media ma’lumotini qaytarmadi.", "empty_response")
+    if "only available for registered users who follow this account" in value:
+        return MediaError("Video faqat ushbu akkaunt obunachilari uchun.", "protected")
     # Anonymous Instagram access throttling is not a missing Python dependency.
     # Do not immediately re-request a platform that is explicitly rate limiting.
     if any(x in value for x in ("exceeded the rate-limit", "rate-limit for accessing", "too many requests", "http error 429")):
@@ -159,6 +166,8 @@ def classify_worker_error(stderr: str, downloader: bool = False) -> MediaError:
     error = _classify_worker_error(stderr, downloader)
     lower = stderr.lower()
     rules = [
+        ("INSTAGRAM_EMPTY_RESPONSE", ("instagram sent an empty media response",)),
+        ("PRIVATE_FOLLOWERS_ONLY", ("only available for registered users who follow this account",)),
         ("ANONYMOUS_RATE_LIMIT", ("exceeded the rate-limit", "rate-limit for accessing", "rate limit for accessing")),
         ("LOGIN_REDIRECT", ("redirected to the login page", "locked behind the login page")),
         ("BOT_VERIFICATION_REQUIRED", ("sign in to confirm", "not a bot")),
@@ -503,6 +512,19 @@ async def download_direct(url: str, work: Path, *, max_bytes: int, seconds: int,
     raise MediaError("Media yo‘naltirish limiti oshdi.", "invalid_url")
 
 
+def public_instagram_ref(url: str) -> str:
+    # A short public post code identifies the failed request without query strings,
+    # signed URLs, account credentials or long private access identifiers.
+    try:
+        p=urlsplit(url)
+        if (p.hostname or "").lower().rstrip(".") in {"instagram.com","www.instagram.com","m.instagram.com"}:
+            match=re.fullmatch(r"/(?:reel|p|tv)/([A-Za-z0-9_-]{1,28})/?",p.path)
+            return match.group(1) if match else ""
+    except ValueError:
+        pass
+    return ""
+
+
 def is_instagram_post(url: str) -> bool:
     try:
         parts = urlsplit(url)
@@ -623,14 +645,15 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             await report_progress("download", 100)
             return result
         except MediaError as exc:
+            exc.public_ref = public_instagram_ref(url)
             last_error = exc
             shutil.rmtree(attempt, ignore_errors=True)
-            # One bounded retry for a genuine network interruption. Authentication
-            # and explicit rate/access blocks are not retried.
-            if exc.code == "network" and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
+            # One bounded retry for a network interruption or a non-gated empty
+            # public response. Authentication and explicit access blocks are not retried.
+            if exc.code in {"network", "empty_response"} and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
                 network_retries += 1
                 heights.insert(index + 1, quality)
-                LOG.info("Retrying once after transient network interruption")
+                LOG.info("Retrying once after transient %s", exc.code)
                 await asyncio.sleep(2)
                 continue
             # Reduce quality only for size/format failures.

@@ -16,7 +16,7 @@ from media import (
     MIB, MediaError, checked_file, convert_media, direct_format, extract_url, download_web, DEFAULT_DOMAINS,
     parse_telegram, run_bounded, validate_web_url, classify_worker_error, node_runtime,
     probe_media, ensure_iphone_video, progress_percent, direct_target, PublicResolver, normalize_platform_url,
-    validate_public_instagram_info, is_instagram_post,
+    validate_public_instagram_info, is_instagram_post, public_instagram_ref,
 )
 
 
@@ -59,6 +59,12 @@ class URLTests(unittest.TestCase):
         self.assertEqual(classify_worker_error("HTTP Error 429: Too Many Requests", True).code, "platform_rate")
         self.assertEqual(classify_worker_error("You have exceeded the rate-limit for accessing posts anonymously", True).code, "platform_rate")
         self.assertEqual(classify_worker_error("Requested format is not available", True).code, "format")
+        empty=classify_worker_error("Instagram sent an empty media response. If not accessible then log in.",True)
+        self.assertEqual(empty.code, "empty_response")
+        self.assertEqual(empty.reason,"INSTAGRAM_EMPTY_RESPONSE")
+        private=classify_worker_error("This content is only available for registered users who follow this account",True)
+        self.assertEqual(private.code,"protected")
+        self.assertEqual(private.reason,"PRIVATE_FOLLOWERS_ONLY")
         err = classify_worker_error("private video https://example.test/secret", True)
         self.assertEqual(err.code, "unavailable")
         self.assertNotIn("secret", str(err))
@@ -81,6 +87,8 @@ class URLTests(unittest.TestCase):
         self.assertEqual(normalize_platform_url("https://www.instagram.com/reel/Ab_C12/?igsh=tracking"),"https://www.instagram.com/reel/Ab_C12/")
         self.assertTrue(is_instagram_post("https://www.instagram.com/reel/Ab_C12/"))
         self.assertTrue(is_instagram_post("https://www.instagram.com/share/reel/ABC123/"))
+        self.assertEqual(public_instagram_ref("https://www.instagram.com/reel/Ab_C12/?private=secret"),"Ab_C12")
+        self.assertEqual(public_instagram_ref("https://www.instagram.com/reel/"+"A"*29+"/"),"")
         self.assertFalse(is_instagram_post("https://www.instagram.com/accounts/login/"))
         self.assertEqual(normalize_platform_url("https://www.tiktok.com/@example/video/12345?share_token=x"),"https://www.tiktok.com/@example/video/12345")
         self.assertEqual(normalize_platform_url("https://youtube.com/watch?v=abc&list=xyz"),"https://youtube.com/watch?v=abc&list=xyz")
