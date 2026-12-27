@@ -417,7 +417,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(service,result_keys)
             await press("Qo‘shimcha xizmatlar")
             self.assertEqual(bot.office_screens[9],"extra")
-            self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.t(9,"menu")}]])
+            self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.bank_label(9,"bank")}],[{"text":bot.t(9,"menu")}]])
 
     async def test_admin_new_panel_and_maintenance_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
@@ -744,8 +744,14 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(("deleteMessage",{"chat_id":8,"message_id":12}),calls)
             self.assertIn(("deleteMessage",{"chat_id":8,"message_id":35}),calls)
             self.assertLess(next(i for i,(method,payload) in enumerate(calls) if method=="sendMessage" and payload["text"]==bot.office_label(8,"support")),calls.index(("deleteMessage",{"chat_id":8,"message_id":12})))
-            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":13,"text":"Hello admin"}})
-            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 and "Hello admin" in c.args[1]["text"] for c in bot.api.await_args_list))
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":13,"text":"2+2"}})
+            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==8 and c.args[1]["text"]==bot.office_label(8,"support_scope") for c in bot.api.await_args_list))
+            self.assertFalse(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 for c in bot.api.await_args_list))
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":14,"text":bot.office_label(8,"complaint")}})
+            self.assertEqual(bot.office_screens[8],"complaint_input")
+            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":15,"text":"Video download error"}})
+            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 and "Video download error" in c.args[1]["text"] for c in bot.api.await_args_list))
+            self.assertEqual(bot.office_screens[8],"support")
 
     async def test_subscription_channel_and_gate(self):
         from office import SUB_REQUEST_ID
