@@ -16,6 +16,7 @@ import aiohttp
 from pathlib import Path
 from urllib.parse import urlsplit
 from bank_office import BankOfficeMixin, bank_buttons
+from groq_ai import GroqError, help_answer
 
 LOG = logging.getLogger("skachatqr.office")
 SUB_REQUEST_ID = 73422
@@ -23,11 +24,11 @@ GREETING = "Assalomu alaykum va rahmatullohi va barokatuh!"
 # Keys stay stable across three languages.
 LABELS = {
  "kaa": {
-  "save":"📥 Save","extra":"🧩 Qosımsha xızmetler","help":"✉️ Járdem","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanalı","sub":"🔔 Májbúriy aǵzalıq","stats":"📊 Statistika","services":"➕ Xızmet qosıw","choose_sub":"Kanal tańlaw","toggle":"Qosıw / óshiriw","check_sub":"✅ Tekseriw","new":"➕ Jańa xızmet","remove":"➖ Xızmetti alıp taslaw","status":"Bot jaǵdayı","errors":"Qátelikler","link":"Silteme jiberiń.","intro":"Instagram, TikTok, YouTube, Telegram hám basqa saytlardan media júklew. Audio alıw, domalaq video hám qosıq tanıw.","pick":"Xızmetti tańlań.","support":"🤖 AI járdemshi\n\nSorawıńızdı jazıń. Járdemshi bot xızmetleri hám basqa sorawlar boyınsha juwap beredi. Sorawıńız AI xızmetinde qayta islenedi. Parol yamasa kod jibermeytuǵın bolıń.","sent":"Juwap tayar.","support_unavailable":"AI járdemshi házir juwap bere almaydı. Keyinirek urınıń.","need_sub":"Bot xızmetlerinen paydalanıw ushın kanalǵa aǵza bolıń, keyin tekseriń.","sub_bad":"Bot hám siz kanal admini bolıwıńız kerek. Arxiv kanalın tańlamań. Jeke kanal ushın botqa shaqırıw ruqsatı kerek.","sub_ready":"Aǵzalıq sazlandı.","sub_missing":"Aldın kanal tańlań.","sub_off":"Óshirilgen","sub_on":"Qosılǵan","add_prompt":"Xızmet atı | túri\nTúrleri: save, audio, note, recognize yamasa https://...\nMısal: MP3 | audio","add_bad":"Format nadurıs yamasa atı bánt. Qayta jazıń.","added":"Xızmet qosıldı.","remove_prompt":"Alıp taslaw ushın xızmet atın tańlań.","removed":"Xızmet alıp taslandı.","empty":"Xızmetler joq.","apology":"Keshirim soraymız. Mashqalanı tekserip, bartarap etiwge tırısamız.","users":"Paydalanıwshılar","jobs":"Tabıslı xızmetler","downloads":"Júklewler","top":"Eń aktiv paydalanıwshı","ram":"RAM","disk":"Disk","since":"Esap baslanǵan","super":"Super Download","no_source":"Aldın video yamasa audio jiberiń.","archive_state":"Arxiv","selected":"Tańlanǵan","not_selected":"Tańlanbaǵan"},
+  "save":"📥 Save","extra":"🧩 Qosımsha xızmetler","help":"✉️ Járdem","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanalı","sub":"🔔 Májbúriy aǵzalıq","stats":"📊 Statistika","services":"➕ Xızmet qosıw","choose_sub":"Kanal tańlaw","toggle":"Qosıw / óshiriw","check_sub":"✅ Tekseriw","new":"➕ Jańa xızmet","remove":"➖ Xızmetti alıp taslaw","status":"Bot jaǵdayı","errors":"Qátelikler","link":"Silteme jiberiń.","intro":"Instagram, TikTok, YouTube, Telegram hám basqa saytlardan media júklew. Audio alıw, domalaq video hám qosıq tanıw.","pick":"Xızmetti tańlań.","support":"🤖 AI járdemshi\n\nSorawıńızdı jazıń. Járdemshi bot xızmetleri hám basqa sorawlar boyınsha juwap beredi. Sorawıńız Groq AI xızmetinde qayta islenedi. Parol yamasa kod jibermeytuǵın bolıń.","sent":"Juwap tayar.","support_unavailable":"AI járdemshi házir juwap bere almaydı. Keyinirek urınıń.","need_sub":"Bot xızmetlerinen paydalanıw ushın kanalǵa aǵza bolıń, keyin tekseriń.","sub_bad":"Bot hám siz kanal admini bolıwıńız kerek. Arxiv kanalın tańlamań. Jeke kanal ushın botqa shaqırıw ruqsatı kerek.","sub_ready":"Aǵzalıq sazlandı.","sub_missing":"Aldın kanal tańlań.","sub_off":"Óshirilgen","sub_on":"Qosılǵan","add_prompt":"Xızmet atı | túri\nTúrleri: save, audio, note, recognize yamasa https://...\nMısal: MP3 | audio","add_bad":"Format nadurıs yamasa atı bánt. Qayta jazıń.","added":"Xızmet qosıldı.","remove_prompt":"Alıp taslaw ushın xızmet atın tańlań.","removed":"Xızmet alıp taslandı.","empty":"Xızmetler joq.","apology":"Keshirim soraymız. Mashqalanı tekserip, bartarap etiwge tırısamız.","users":"Paydalanıwshılar","jobs":"Tabıslı xızmetler","downloads":"Júklewler","top":"Eń aktiv paydalanıwshı","ram":"RAM","disk":"Disk","since":"Esap baslanǵan","super":"Super Download","no_source":"Aldın video yamasa audio jiberiń.","archive_state":"Arxiv","selected":"Tańlanǵan","not_selected":"Tańlanbaǵan"},
  "uz": {
-  "save":"📥 Save","extra":"🧩 Qo‘shimcha xizmatlar","help":"✉️ Yordam","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanali","sub":"🔔 Majburiy obuna","stats":"📊 Statistika","services":"➕ Xizmat qo‘shish","choose_sub":"Kanal tanlash","toggle":"Yoqish / o‘chirish","check_sub":"✅ Tekshirish","new":"➕ Yangi xizmat","remove":"➖ Xizmatni olib tashlash","status":"Bot holati","errors":"Xatoliklar","link":"Havola yuboring.","intro":"Instagram, TikTok, YouTube, Telegram va boshqa saytlardan media yuklash. Audio ajratish, dumaloq video va qo‘shiqni tanish.","pick":"Xizmatni tanlang.","support":"🤖 AI yordamchi\n\nSavolingizni yozing. Bot xizmatlari va boshqa savollarga javob beraman. Savolingiz AI xizmatida qayta ishlanadi. Parol yoki tasdiqlash kodini yubormang.","sent":"Javob tayyor.","support_unavailable":"AI yordamchi hozir javob bera olmaydi. Birozdan keyin urinib ko‘ring.","need_sub":"Bot xizmatlaridan foydalanish uchun kanalga obuna bo‘ling, keyin tekshiring.","sub_bad":"Siz va bot kanal administratori bo‘lishingiz kerak. Arxiv kanalini tanlamang. Yopiq kanal uchun botga taklif qilish huquqi kerak.","sub_ready":"Obuna sozlandi.","sub_missing":"Avval kanalni tanlang.","sub_off":"O‘chirilgan","sub_on":"Yoqilgan","add_prompt":"Xizmat nomi | turi\nTurlari: save, audio, note, recognize yoki https://...\nMasalan: MP3 | audio","add_bad":"Format noto‘g‘ri yoki nom band. Qayta yozing.","added":"Xizmat qo‘shildi.","remove_prompt":"Olib tashlash uchun xizmat nomini tanlang.","removed":"Xizmat olib tashlandi.","empty":"Xizmatlar yo‘q.","apology":"Kechirim so‘raymiz. Muammoni tekshirib, bartaraf etishga harakat qilamiz.","users":"Foydalanuvchilar","jobs":"Muvaffaqiyatli xizmatlar","downloads":"Yuklashlar","top":"Eng faol foydalanuvchi","ram":"RAM","disk":"Disk","since":"Hisob boshlangan","super":"Super Download","no_source":"Avval video yoki audio yuboring.","archive_state":"Arxiv","selected":"Tanlangan","not_selected":"Tanlanmagan"},
+  "save":"📥 Save","extra":"🧩 Qo‘shimcha xizmatlar","help":"✉️ Yordam","admin":"⚙️ Admin ofis","archive":"📦 Arxiv kanali","sub":"🔔 Majburiy obuna","stats":"📊 Statistika","services":"➕ Xizmat qo‘shish","choose_sub":"Kanal tanlash","toggle":"Yoqish / o‘chirish","check_sub":"✅ Tekshirish","new":"➕ Yangi xizmat","remove":"➖ Xizmatni olib tashlash","status":"Bot holati","errors":"Xatoliklar","link":"Havola yuboring.","intro":"Instagram, TikTok, YouTube, Telegram va boshqa saytlardan media yuklash. Audio ajratish, dumaloq video va qo‘shiqni tanish.","pick":"Xizmatni tanlang.","support":"🤖 AI yordamchi\n\nSavolingizni yozing. Bot xizmatlari va boshqa savollarga javob beraman. Savolingiz Groq AI xizmatida qayta ishlanadi. Parol yoki tasdiqlash kodini yubormang.","sent":"Javob tayyor.","support_unavailable":"AI yordamchi hozir javob bera olmaydi. Birozdan keyin urinib ko‘ring.","need_sub":"Bot xizmatlaridan foydalanish uchun kanalga obuna bo‘ling, keyin tekshiring.","sub_bad":"Siz va bot kanal administratori bo‘lishingiz kerak. Arxiv kanalini tanlamang. Yopiq kanal uchun botga taklif qilish huquqi kerak.","sub_ready":"Obuna sozlandi.","sub_missing":"Avval kanalni tanlang.","sub_off":"O‘chirilgan","sub_on":"Yoqilgan","add_prompt":"Xizmat nomi | turi\nTurlari: save, audio, note, recognize yoki https://...\nMasalan: MP3 | audio","add_bad":"Format noto‘g‘ri yoki nom band. Qayta yozing.","added":"Xizmat qo‘shildi.","remove_prompt":"Olib tashlash uchun xizmat nomini tanlang.","removed":"Xizmat olib tashlandi.","empty":"Xizmatlar yo‘q.","apology":"Kechirim so‘raymiz. Muammoni tekshirib, bartaraf etishga harakat qilamiz.","users":"Foydalanuvchilar","jobs":"Muvaffaqiyatli xizmatlar","downloads":"Yuklashlar","top":"Eng faol foydalanuvchi","ram":"RAM","disk":"Disk","since":"Hisob boshlangan","super":"Super Download","no_source":"Avval video yoki audio yuboring.","archive_state":"Arxiv","selected":"Tanlangan","not_selected":"Tanlanmagan"},
  "ru": {
-  "save":"📥 Save","extra":"🧩 Доп. услуги","help":"✉️ Помощь","admin":"⚙️ Админ-офис","archive":"📦 Архивный канал","sub":"🔔 Обязательная подписка","stats":"📊 Статистика","services":"➕ Добавить услугу","choose_sub":"Выбрать канал","toggle":"Вкл. / выкл.","check_sub":"✅ Проверить","new":"➕ Новая услуга","remove":"➖ Удалить услугу","status":"Статус бота","errors":"Ошибки","link":"Отправьте ссылку.","intro":"Загрузка медиа из Instagram, TikTok, YouTube, Telegram и других сайтов. Извлечение аудио, видеосообщения и распознавание музыки.","pick":"Выберите услугу.","support":"🤖 AI-помощник\n\nНапишите вопрос. Я помогу с услугами бота и другими вопросами. Ваш вопрос обрабатывается AI-сервисом. Не отправляйте пароли или коды подтверждения.","sent":"Ответ готов.","support_unavailable":"AI-помощник сейчас не может ответить. Попробуйте позднее.","need_sub":"Для использования бота подпишитесь на канал, затем проверьте подписку.","sub_bad":"Вы и бот должны быть администраторами канала. Не выбирайте архив. Для закрытого канала боту нужно право приглашать.","sub_ready":"Подписка настроена.","sub_missing":"Сначала выберите канал.","sub_off":"Выключена","sub_on":"Включена","add_prompt":"Название | тип\nТипы: save, audio, note, recognize или https://...\nПример: MP3 | audio","add_bad":"Неверный формат или название занято. Повторите.","added":"Услуга добавлена.","remove_prompt":"Выберите услугу для удаления.","removed":"Услуга удалена.","empty":"Нет услуг.","apology":"Приносим извинения. Проверим проблему и постараемся её устранить.","users":"Пользователи","jobs":"Успешные услуги","downloads":"Загрузки","top":"Самый активный пользователь","ram":"RAM","disk":"Диск","since":"Начало учёта","super":"Super Download","no_source":"Сначала отправьте видео или аудио.","archive_state":"Архив","selected":"Выбран","not_selected":"Не выбран"}
+  "save":"📥 Save","extra":"🧩 Доп. услуги","help":"✉️ Помощь","admin":"⚙️ Админ-офис","archive":"📦 Архивный канал","sub":"🔔 Обязательная подписка","stats":"📊 Статистика","services":"➕ Добавить услугу","choose_sub":"Выбрать канал","toggle":"Вкл. / выкл.","check_sub":"✅ Проверить","new":"➕ Новая услуга","remove":"➖ Удалить услугу","status":"Статус бота","errors":"Ошибки","link":"Отправьте ссылку.","intro":"Загрузка медиа из Instagram, TikTok, YouTube, Telegram и других сайтов. Извлечение аудио, видеосообщения и распознавание музыки.","pick":"Выберите услугу.","support":"🤖 AI-помощник\n\nНапишите вопрос. Я помогу с услугами бота и другими вопросами. Ваш вопрос обрабатывается сервисом Groq AI. Не отправляйте пароли или коды подтверждения.","sent":"Ответ готов.","support_unavailable":"AI-помощник сейчас не может ответить. Попробуйте позднее.","need_sub":"Для использования бота подпишитесь на канал, затем проверьте подписку.","sub_bad":"Вы и бот должны быть администраторами канала. Не выбирайте архив. Для закрытого канала боту нужно право приглашать.","sub_ready":"Подписка настроена.","sub_missing":"Сначала выберите канал.","sub_off":"Выключена","sub_on":"Включена","add_prompt":"Название | тип\nТипы: save, audio, note, recognize или https://...\nПример: MP3 | audio","add_bad":"Неверный формат или название занято. Повторите.","added":"Услуга добавлена.","remove_prompt":"Выберите услугу для удаления.","removed":"Услуга удалена.","empty":"Нет услуг.","apology":"Приносим извинения. Проверим проблему и постараемся её устранить.","users":"Пользователи","jobs":"Успешные услуги","downloads":"Загрузки","top":"Самый активный пользователь","ram":"RAM","disk":"Диск","since":"Начало учёта","super":"Super Download","no_source":"Сначала отправьте видео или аудио.","archive_state":"Архив","selected":"Выбран","not_selected":"Не выбран"}
 }
 # Administrator-only setup diagnostics.
 ARCHIVE_HINTS = {
@@ -525,6 +526,8 @@ class OfficeMixin(BankOfficeMixin):
             "official song information; it does not provide pirated recordings. "
             "Telegram protected posts cannot be forwarded; private posts need "
             "permission. A source must be uploaded or linked before converting it. "
+            "Additional services includes bank offer analysis from PDF, image or text, with numbered terms and source pages. "
+            "The bank and help AI use Groq free-plan-compatible models; limits apply. Never request confidential bank details. "
             "For media features use the main menu, then send a link/file. In Help, "
             "text messages are questions for AI. The main/menu button exits Help. "
             f"Configured web media limit: {self.max_bytes // (1024 * 1024)} MB, "
@@ -535,53 +538,11 @@ class OfficeMixin(BankOfficeMixin):
         )
 
     async def request_support_ai(self, user, text, previous):
-        prefixed = (os.getenv("BOTHOSTING_AI_BASE_URL", "").strip(),
-                    os.getenv("BOTHOSTING_AI_API_KEY", "").strip())
-        if any(prefixed):
-            base, api_key = prefixed
-        else:
-            base = os.getenv("OPENAI_BASE_URL", "").strip()
-            api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        model = os.getenv("BOTHOSTING_AI_MODEL", "").strip()
+        # The help service is strictly Groq-only; old paid provider keys are ignored.
         try:
-            parsed = urlsplit(base)
-            valid = parsed.scheme == "https" and bool(parsed.hostname) and not (
-                parsed.username or parsed.password or parsed.query or parsed.fragment)
-        except ValueError:
-            valid = False
-        if not (valid and api_key and model):
-            raise SupportAIError("not_configured")
-        payload = {"model":model,
-                   "messages":[{"role":"system", "content":self.support_prompt(user)},
-                               *previous,
-                               {"role":"user","content":text}],
-                   "max_tokens":480}
-        try:
-            async with self.session.post(
-                base.rstrip("/")+"/chat/completions",
-                json=payload,
-                headers={"Authorization":"Bearer "+api_key},
-                timeout=aiohttp.ClientTimeout(total=30,connect=7),
-                allow_redirects=False,
-            ) as response:
-                if response.status == 402:
-                    raise SupportAIError("quota")
-                if response.status == 429:
-                    raise SupportAIError("busy")
-                if not 200 <= response.status < 300:
-                    raise SupportAIError(f"http_{response.status}")
-                data = await response.json(content_type=None)
-        except SupportAIError:
-            raise
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            raise SupportAIError("connection") from None
-        try:
-            answer = data["choices"][0]["message"]["content"]
-            if not isinstance(answer,str) or not answer.strip():
-                raise ValueError("Empty answer")
-            return answer.strip()[:3500]
-        except (KeyError,IndexError,TypeError,ValueError):
-            raise SupportAIError("empty_reply") from None
+            return await help_answer(self.session, self.support_prompt(user), text, previous)
+        except GroqError as exc:
+            raise SupportAIError({"rate": "quota", "not_configured": "not_configured"}.get(exc.code, "connection")) from None
 
     def support_trim(self, now):
         for uid, when in list(self.support_last.items()):

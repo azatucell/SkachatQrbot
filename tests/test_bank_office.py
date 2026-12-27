@@ -76,6 +76,7 @@ class OfficeTests(IsolatedAsyncioTestCase):
             save = mock.Mock()
             b.init_bank(lambda path: {"7": True}, save)
             self.assertEqual(b.office_screens[7], "bank")
+            self.assertIn(7, b.bank_reconsent)
             b.bank_screen_changed(7, "main")
             self.assertNotIn("7", b.bank_state)
             save.assert_called_once()

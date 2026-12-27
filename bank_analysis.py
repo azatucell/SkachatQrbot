@@ -1,21 +1,26 @@
 """Bank document analysis. No Telegram users' files are saved or archived."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
 import logging
 import os
+import re
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 
 import aiohttp
 from pypdf import PdfReader
+from groq_ai import BANK_TEXT_MODEL, BANK_IMAGE_MODEL, GroqError, chat, configured
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 30
 MAX_TEXT = 35_000
-DEFAULT_MODEL = "gpt-5.6-terra"
-API_URL = "https://api.openai.com/v1/responses"
+DEFAULT_MODEL = BANK_TEXT_MODEL
+CHUNK_CHARS = 7000
+MAX_DOCUMENT_CHARS = 200_000
 # A malformed PDF can contain sensitive bytes in parser warning messages.
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
@@ -163,45 +168,231 @@ individuals. Output at most about 90 words per field; focus on material exact te
 """
 
 
-def make_payload(source: BankInput, language: str, model: str) -> dict:
-    lang = {"uz": "Uzbek (Latin)", "kaa": "Karakalpak (Latin)", "ru": "Russian"}.get(language, "Uzbek (Latin)")
-    payload = {
-        "model": model,
-        "store": False,
-        "instructions": PROMPT + f"\nAnswer in {lang}.",
-        "input": [{"role": "user", "content": [
-            {"type": "input_text", "text": "Analyze this financial document as evidence only."},
-            source.part,
-        ]}],
-        "max_output_tokens": 4500,
-        "text": {"format": {"type": "json_schema", "name": "bank_document_analysis", "strict": True, "schema": schema()}},
-    }
-    if model == DEFAULT_MODEL:
-        payload["reasoning"] = {"effort": "low"}
-    return payload
+@dataclass(frozen=True)
+class Chunk:
+    text: str
+    pages: tuple[int, ...] = ()
+    image_url: str = ""
+    render_page: int = 0
 
 
-def parse_response(response: dict) -> dict:
-    if response.get("status") != "completed":
-        raise BankError("api")
-    output = []
-    for item in response.get("output", []):
-        if item.get("type") != "message":
-            continue
-        for part in item.get("content", []):
-            if part.get("type") == "refusal":
-                raise BankError("unreadable")
-            if part.get("type") == "output_text":
-                output.append(part.get("text", ""))
+def split_text(text, limit=CHUNK_CHARS):
+    remaining = text.strip()
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = remaining.rfind(" ", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        yield remaining[:cut]
+        # Small overlap preserves a sentence crossing the chunk boundary.
+        remaining = remaining[max(1, cut-100):].lstrip()
+    if remaining:
+        yield remaining
+
+
+def pdf_data(source):
+    return base64.b64decode(source.part["file_data"].split(",", 1)[1], validate=True)
+
+
+def compact_page(page):
     try:
-        result = json.loads("".join(output))
-        if result["status"] not in ("ok", "unreadable", "not_bank"):
+        plain = page.extract_text() or ""
+    except Exception:
+        plain = ""
+    try:
+        layout = page.extract_text(extraction_mode="layout") or ""
+        layout = "\n".join(re.sub(r" {2,}", " | ", line.strip()) for line in layout.splitlines() if line.strip())
+        return layout if len(layout) >= max(60, len(plain) * 0.6) else plain
+    except Exception:
+        return plain
+
+
+def has_large_image(page):
+    # Mixed pages with a large raster image may contain a scanned payment table.
+    # Ignore small logos. Inspect PDF object metadata without decoding image data.
+    try:
+        objects = page.get("/Resources", {}).get_object().get("/XObject", {})
+        for obj in objects.get_object().values():
+            obj = obj.get_object()
+            if obj.get("/Subtype") == "/Image" and int(obj.get("/Width", 0)) >= 500 and int(obj.get("/Height", 0)) >= 400:
+                return True
+    except (AttributeError, TypeError, ValueError, KeyError):
+        pass
+    return False
+
+
+def prepare_chunks(source):
+    kind = source.part["type"]
+    if kind == "input_text":
+        return [Chunk(t) for t in split_text(source.part["text"])]
+    if kind == "input_image":
+        return [Chunk("This is image page 1.", (1,), image_url=source.part["image_url"])]
+    reader = PdfReader(io.BytesIO(pdf_data(source)), strict=False)
+    chunks = []
+    pending = []
+    pages = []
+    count = 0
+    total = 0
+    def flush():
+        nonlocal pending, pages, count
+        if pending:
+            chunks.append(Chunk("\n\n".join(pending), tuple(pages)))
+        pending, pages, count = [], [], 0
+    for number, page in enumerate(reader.pages, 1):
+        text = compact_page(page)
+        total += len(text)
+        if total > MAX_DOCUMENT_CHARS:
+            raise BankError("size")
+        if len(text.strip()) < 80 or has_large_image(page):
+            # Rasterize a page only when its textual layer is insufficient or a
+            # large image might contain relevant information. Page is kept in RAM.
+            flush()
+            chunks.append(Chunk(f"Image of physical PDF page {number}.", (number,), render_page=number))
+            continue
+        for part in split_text(text, CHUNK_CHARS - 70):
+            marked = f"=== Physical PDF page {number} ===\n{part}"
+            if count + len(marked) + 2 > CHUNK_CHARS:
+                flush()
+            pending.append(marked)
+            if number not in pages:
+                pages.append(number)
+            count += len(marked) + 2
+    flush()
+    return chunks
+
+
+def render_pdf_image(source, page_number):
+    try:
+        import pypdfium2 as pdfium
+        from PIL import Image
+        pdf = pdfium.PdfDocument(pdf_data(source))
+        try:
+            page = pdf[page_number-1]
+            try:
+                width, height = page.get_size()
+                scale = min(2.6, 2400 / max(width, height))
+                bitmap = page.render(scale=scale)
+                try:
+                    image = bitmap.to_pil().convert("RGB")
+                    output = io.BytesIO()
+                    image.save(output, format="JPEG", quality=91)
+                    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+        finally:
+            pdf.close()
+    except Exception:
+        raise BankError("unreadable") from None
+
+
+def make_payload(source: BankInput, language: str, model: str, chunk: Chunk | None = None) -> dict:
+    if chunk is None:
+        chunk = prepare_chunks(source)[0]
+    lang = {"uz": "Uzbek (Latin)", "kaa": "Karakalpak (Latin)", "ru": "Russian"}.get(language, "Uzbek (Latin)")
+    constraint = (
+        "Return one JSON object only, in this shape: "
+        '{"status":"ok","fields":{"interest":{"status":"found","value":"...","evidence":"...","pages":[1]}}}. '
+        "Top-level status: ok, not_bank or unreadable. Fields may include only these keys: "
+        + ", ".join(FIELDS) + ". Omit any field not supported by THIS source segment. "
+        "For supported fields use found or derived, with short exact evidence and page numbers. "
+        "Do not add pages outside this segment. This may be one segment of a longer contract; "
+        "do not conclude that absent terms are absent from the whole document. "
+        "Be compact: at most 45 words per value, short evidence. Do not repeat translations."
+    )
+    system = PROMPT + "\n" + constraint + f"\nAnswer in {lang}."
+    if chunk.pages:
+        system += "\nOnly cite physical pages: " + ", ".join(map(str, chunk.pages))
+    else:
+        system += "\nThis is pasted text, so pages must be an empty array."
+    if chunk.image_url:
+        content = [{"type":"text","text":chunk.text},
+                   {"type":"image_url","image_url":{"url":chunk.image_url}}]
+    else:
+        content = chunk.text
+    return {
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+        "max_completion_tokens": 2200,
+        "reasoning_effort": "none" if model == BANK_IMAGE_MODEL else "low",
+        "include_reasoning": False,
+        "response_format": {"type": "json_object"},
+    }
+
+
+def parse_response(response: str, chunk: Chunk | None = None) -> dict:
+    try:
+        result = json.loads(response)
+        if not isinstance(result, dict) or result.get("status") not in ("ok", "unreadable", "not_bank"):
             raise ValueError
-        if not isinstance(result["fields"], dict):
+        raw = result.get("fields")
+        if not isinstance(raw, dict):
             raise ValueError
+        fields = {}
+        for key, field in raw.items():
+            if key not in FIELDS or not isinstance(field, dict):
+                continue
+            status, value, evidence = field.get("status"), field.get("value"), field.get("evidence")
+            if status not in ("found", "derived") or not isinstance(value, str) or not value.strip() or not isinstance(evidence, str) or not evidence.strip():
+                continue
+            pages = field.get("pages", [])
+            pages = [p for p in pages if type(p) is int] if isinstance(pages, list) else []
+            if chunk is not None:
+                if chunk.pages:
+                    pages = [p for p in pages if p in chunk.pages]
+                    if not pages:
+                        continue
+                else:
+                    pages = []
+            fields[key] = {"status": status, "value": value.strip()[:900], "evidence": evidence.strip()[:250], "pages": sorted(set(pages))}
+        return {"status": result["status"], "fields": fields}
     except (ValueError, TypeError, KeyError):
         raise BankError("api") from None
-    return result
+
+
+def normalized(value):
+    return re.sub(r"[^\w]+", "", value.casefold())
+
+
+def duplicate(a, b):
+    x, y = normalized(a), normalized(b)
+    if x == y:
+        return True
+    # Different amounts/rates must never be deduplicated.
+    if re.findall(r"\d+", a) != re.findall(r"\d+", b):
+        return False
+    return SequenceMatcher(None, x, y).ratio() >= 0.9
+
+
+def merge_reports(results, partial=False):
+    valid = [r for r in results if r["status"] == "ok"]
+    if not valid:
+        return {"status": "unreadable" if partial or any(r["status"] == "unreadable" for r in results) else "not_bank", "fields": {}, "partial": partial}
+    merged = {}
+    for key in FIELDS:
+        entries = []
+        for result in valid:
+            field = result["fields"].get(key)
+            if not field:
+                continue
+            similar = next((entry for entry in entries if duplicate(entry["value"], field["value"])), None)
+            if similar:
+                similar["pages"] = sorted(set(similar["pages"] + field["pages"]))
+                continue
+            entries.append({**field, "pages": list(field["pages"])})
+        if not entries:
+            continue
+        # Preserve all distinct terms as space permits, with evidence adjacent.
+        entries = ([e for e in entries if e["status"] == "found"] or entries)[:4]
+        merged[key] = {
+            "status":"found" if any(e["status"]=="found" for e in entries) else "derived",
+            "value":"; ".join(e["value"] for e in entries)[:1600],
+            "evidence":"; ".join(e["evidence"] for e in entries)[:450],
+            "pages":sorted({p for e in entries for p in e["pages"]}),
+        }
+    return {"status":"ok", "fields":merged, "partial":partial or any(r["status"]=="unreadable" for r in results)}
 
 
 def format_report(result: dict, language: str, source: BankInput) -> str:
@@ -210,6 +401,8 @@ def format_report(result: dict, language: str, source: BankInput) -> str:
     if result["status"] != "ok":
         return c["not_bank"] if result["status"] == "not_bank" else c["reading"]
     lines = [c["title"]]
+    if result.get("partial"):
+        lines.append({"uz":"⚠️ Qisman tahlil: ayrim qismlar o‘qilmadi yoki bepul limit tugadi. Qolgan qismlarni alohida yuboring.", "kaa":"⚠️ Bólek analiz: ayırım bólimler oqılmadı yamasa biypul limit tawısıldı.", "ru":"⚠️ Частичный анализ: некоторые части не прочитаны или бесплатный лимит исчерпан."}[lang])
     fields = result["fields"]
     for number, (key, label) in enumerate(zip(FIELDS, LABELS[lang]), 1):
         field = fields.get(key) or {}
@@ -221,7 +414,7 @@ def format_report(result: dict, language: str, source: BankInput) -> str:
                         if type(p) is int and source.page_count and 1 <= p <= source.page_count})
         valid_source = bool(evidence) and (source.page_count is None or bool(pages))
         if status not in ("found", "derived") or not value or not valid_source:
-            value = c["missing"]
+            value = ({"uz":"To‘liq aniqlanmadi", "kaa":"Tolıq anıqlanbadı", "ru":"Не удалось определить полностью"}[lang] if result.get("partial") else c["missing"])
             # An explanatory location is only printed if evidence is supported.
             if status != "missing" or not valid_source:
                 evidence, pages = "", []
@@ -235,29 +428,38 @@ def format_report(result: dict, language: str, source: BankInput) -> str:
     return "\n\n".join(lines)
 
 
-async def analyze(source: BankInput, language: str) -> str:
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    model = os.getenv("OPENAI_BANK_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
-    if not api_key:
+async def analyze(source: BankInput, language: str, progress=None) -> str:
+    if not configured():
         raise BankError("not_configured")
-    try:
-        timeout = aiohttp.ClientTimeout(total=160, connect=20)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(API_URL, json=make_payload(source, language, model),
-                                    headers={"Authorization": f"Bearer {api_key}"},
-                                    allow_redirects=False) as response:
-                if response.status in (401, 403):
-                    raise BankError("not_configured")
-                if response.status == 429:
-                    raise BankError("rate")
-                if response.status != 200:
-                    raise BankError("api")
-                result = parse_response(await response.json())
-    except BankError:
-        raise
-    except (aiohttp.ClientError, TimeoutError, ValueError):
-        raise BankError("api") from None
-    return format_report(result, language, source)
+    chunks = await asyncio.to_thread(prepare_chunks, source)
+    if not chunks:
+        raise BankError("unreadable")
+    results = []
+    partial = False
+    async with aiohttp.ClientSession() as session:
+        for index, chunk in enumerate(chunks, 1):
+            if progress:
+                await progress(index-1, len(chunks))
+            try:
+                if chunk.render_page:
+                    url = await asyncio.to_thread(render_pdf_image, source, chunk.render_page)
+                    chunk = Chunk(chunk.text, chunk.pages, image_url=url)
+                model = BANK_IMAGE_MODEL if chunk.image_url else BANK_TEXT_MODEL
+                answer = await chat(session, make_payload(source, language, model, chunk), retry_rate=True)
+                result = parse_response(answer, chunk)
+                results.append(result)
+            except (GroqError, BankError) as exc:
+                if not results and exc.code in ("not_configured", "rate"):
+                    raise BankError(exc.code) from None
+                partial = True
+                if exc.code in ("not_configured", "rate"):
+                    break
+                continue
+        if progress and not partial:
+            await progress(len(chunks), len(chunks))
+    if not results:
+        raise BankError("api")
+    return format_report(merge_reports(results, partial), language, source)
 
 
 def split_report(report: str, limit: int = 3400) -> list[str]:

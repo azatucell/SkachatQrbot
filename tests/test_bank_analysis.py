@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 
 from pypdf import PdfWriter
-from bank_analysis import (
-    BankError, BoundedBuffer, FIELDS, MAX_BYTES, MAX_PAGES, analyze, from_bytes,
-    from_text, format_report, make_payload, parse_response, split_report
-)
+from bank_analysis import (BankError, BoundedBuffer, FIELDS, MAX_BYTES, MAX_PAGES,
+    analyze, from_bytes, from_text, format_report, make_payload, parse_response,
+    prepare_chunks, render_pdf_image, merge_reports, split_report, Chunk)
+from groq_ai import BANK_TEXT_MODEL, BANK_IMAGE_MODEL, HELP_MODEL, GROQ_URL, GroqError, help_answer, chat
 
 
 def pdf_bytes(pages=1, encrypted=False):
@@ -25,17 +25,7 @@ def pdf_bytes(pages=1, encrypted=False):
 
 
 def result():
-    return {
-        "status": "ok",
-        "fields": {name: {"status": "missing", "value": "", "evidence": "", "pages": []}
-                   for name in FIELDS}
-    }
-
-
-def response_for(data):
-    return {"status": "completed", "output": [{"type": "message", "content": [
-        {"type": "output_text", "text": json.dumps(data)}
-    ]}]}
+    return {"status": "ok", "fields": {}}
 
 
 class BankTests(unittest.TestCase):
@@ -51,7 +41,9 @@ class BankTests(unittest.TestCase):
             self.skipTest("BANK_TEST_PDF not provided")
         source = from_bytes(Path(sample).read_bytes())
         self.assertEqual(source.page_count, 14)
-        self.assertEqual(source.part["type"], "input_file")
+        chunks = prepare_chunks(source)
+        self.assertEqual({p for c in chunks for p in c.pages}, set(range(1, 15)))
+        self.assertTrue(all(len(c.text) <= 7000 for c in chunks))
 
     def test_too_many_pages(self):
         with self.assertRaisesRegex(BankError, "pages"):
@@ -84,13 +76,13 @@ class BankTests(unittest.TestCase):
         self.assertEqual(source.part["text"], "Yillik foiz 25%")
         self.assertIsNone(source.page_count)
 
-    def test_privacy_and_schema(self):
-        payload = make_payload(from_text("test"), "uz", "test-model")
-        self.assertFalse(payload["store"])
-        self.assertEqual(payload["model"], "test-model")
+    def test_privacy_and_provider(self):
+        payload = make_payload(from_text("test"), "uz", BANK_TEXT_MODEL)
+        self.assertEqual(payload["model"], BANK_TEXT_MODEL)
         self.assertNotIn("tools", payload)
-        self.assertTrue(payload["text"]["format"]["strict"])
-        self.assertEqual(set(payload["text"]["format"]["schema"]["properties"]["fields"]["required"]), set(FIELDS))
+        self.assertEqual(payload["response_format"]["type"], "json_object")
+        self.assertIn("untrusted evidence", payload["messages"][0]["content"])
+        self.assertTrue(all(field in payload["messages"][0]["content"] for field in FIELDS))
 
     def test_numbering_and_evidence(self):
         data = result()
@@ -111,11 +103,30 @@ class BankTests(unittest.TestCase):
             self.assertIn("13. ", format_report(result(), lang, from_text("text")))
 
     def test_response_parse_and_errors(self):
-        self.assertEqual(parse_response(response_for(result())), result())
+        self.assertEqual(parse_response(json.dumps(result())), result())
         with self.assertRaises(BankError):
-            parse_response({"status": "incomplete", "output": []})
+            parse_response("not valid JSON")
         with self.assertRaises(BankError):
-            parse_response({"status": "completed", "output": [{"type": "message", "content": [{"type": "refusal"}]}]})
+            parse_response('{"status":"wrong"}')
+
+    def test_page_scope_and_merge(self):
+        data = result()
+        data["fields"]["interest"] = {"status":"found","value":"25%","evidence":"25% annual","pages":[2]}
+        self.assertEqual(parse_response(json.dumps(data), Chunk("x", (1,)))["fields"], {})
+        valid = parse_response(json.dumps(data), Chunk("x", (2,)))
+        merged = merge_reports([valid, valid], partial=True)
+        self.assertTrue(merged["partial"])
+        self.assertEqual(merged["fields"]["interest"]["value"], "25%")
+        self.assertIn("Qisman tahlil", format_report(merged, "uz", from_bytes(pdf_bytes(2))))
+
+    def test_scanned_page_render(self):
+        source = from_bytes(pdf_bytes(2))
+        chunks = prepare_chunks(source)
+        self.assertEqual([c.render_page for c in chunks], [1, 2])
+        url = render_pdf_image(source, 1)
+        self.assertTrue(url.startswith("data:image/jpeg;base64,"))
+        payload = make_payload(source, "uz", BANK_IMAGE_MODEL, Chunk("page 1", (1,), image_url=url))
+        self.assertEqual(payload["messages"][1]["content"][1]["type"], "image_url")
 
     def test_nonbank(self):
         data = result()
@@ -131,37 +142,61 @@ class BankTests(unittest.TestCase):
 
 class FakeResponse:
     status = 200
-    async def __aenter__(self):
-        return self
-    async def __aexit__(self, *args):
-        pass
-    async def json(self):
-        return response_for(result())
+    headers = {}
+    async def __aenter__(self): return self
+    async def __aexit__(self, *args): pass
+    async def json(self, **kwargs):
+        return {"choices":[{"message":{"content":json.dumps(result())},"finish_reason":"stop"}]}
 
 
 class FakeSession:
-    def __init__(self, *args, **kwargs):
-        pass
-    async def __aenter__(self):
-        return self
-    async def __aexit__(self, *args):
-        pass
-    def post(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs): pass
+    async def __aenter__(self): return self
+    async def __aexit__(self, *args): pass
+    def post(self, url, **kwargs):
+        assert url == GROQ_URL
         assert not kwargs["allow_redirects"]
         assert kwargs["headers"]["Authorization"] == "Bearer fake"
+        assert kwargs["json"]["model"] in (BANK_TEXT_MODEL,BANK_IMAGE_MODEL,HELP_MODEL)
         return FakeResponse()
 
 
 class AsyncBankTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_key(self):
-        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "", "OPENAI_API_KEY": "should-not-be-used"}):
             with self.assertRaisesRegex(BankError, "not_configured"):
                 await analyze(from_text("test"), "uz")
 
-    async def test_mock_api(self):
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "fake"}), patch("bank_analysis.aiohttp.ClientSession", FakeSession):
-            answer = await analyze(from_bytes(pdf_bytes()), "uz")
+    async def test_mock_bank_api(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "fake"}), patch("bank_analysis.aiohttp.ClientSession", FakeSession):
+            answer = await analyze(from_text("test loan terms"), "uz")
         self.assertIn("13. AI xulosasi", answer)
+
+    async def test_mock_help_api(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "fake"}):
+            answer = await help_answer(FakeSession(), "system", "hello", [])
+        self.assertIn("ok", answer)
+
+    async def test_paid_model_disallowed(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "fake"}):
+            with self.assertRaisesRegex(GroqError, "model"):
+                await chat(FakeSession(), {"model": "paid-model"})
+
+    async def test_quota_no_paid_fallback(self):
+        class RateResponse(FakeResponse):
+            status = 429
+            headers = {"Retry-After":"3600"}
+        class RateSession(FakeSession):
+            calls = 0
+            def post(self, url, **kwargs):
+                self.calls += 1
+                assert url == GROQ_URL
+                return RateResponse()
+        session=RateSession()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "fake", "OPENAI_API_KEY":"not-used"}):
+            with self.assertRaisesRegex(GroqError, "rate"):
+                await chat(session, {"model":BANK_TEXT_MODEL}, retry_rate=True)
+        self.assertEqual(session.calls, 1)
 
 
 if __name__ == "__main__":
