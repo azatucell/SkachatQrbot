@@ -28,7 +28,7 @@ from media import (
 )
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
-from office import OfficeMixin, platform_name, resources
+from office import OfficeMixin
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("skachatqr")
@@ -208,8 +208,6 @@ class Bot(OfficeMixin):
         self.sources_path = self.data / "sources.json"
         self.errors_path = self.data / "diagnostics.json"
         self.errors = read_json(self.errors_path)
-        self.health_path = self.data / "service_health.json"
-        self.service_health = read_json(self.health_path)
         self.history_path = self.data / "instagram_deliveries.json"
         self.history = read_json(self.history_path)
         self.last: dict[int, Source] = {}
@@ -1045,195 +1043,10 @@ class Bot(OfficeMixin):
             return
         await self.start_job(user,lambda work:self.transform(user,work,"audio"),"audio")
 
-    @staticmethod
-    def health_keys(service, request, *, success=False):
-        """A fixed set of service names; never persist arbitrary URLs."""
-        if service == "telegram_file":
-            return ("Telegram fayl",)
-        if service == "shazam_lookup":
-            return ("Shazam havola",)
-        if service == "recognize":
-            return ("Shazam tanish",)
-        if service == "note":
-            return ("Dumaloq video",)
-        if service == "audio" and not request:
-            return ("MP3 ajratish",)
-        if service in {"download", "audio"} and request:
-            platform = platform_name(request, service)
-            key = "Telegram havola" if platform == "Telegram" else platform
-            # An audio link job includes two steps. A failed job alone does
-            # not prove which step failed or whether MP3 conversion works.
-            return (key, "MP3 ajratish") if service == "audio" and success else (key,)
-        return ()
-
-    @staticmethod
-    def health_event(code, reason, *, success=False, timestamp=None):
-        code = re.sub(r"[^a-zA-Z0-9_-]", "", str(code or ""))[:60]
-        reason = re.sub(r"[^a-zA-Z0-9_-]", "", str(reason or ""))[:80]
-        blocked = code.lower() in {"protected", "telegram_access", "platform_auth",
-                                  "invalid_media", "too_large", "duration", "domain"}
-        return {"state": "ok" if success else "blocked" if blocked else "error",
-                "code": reason or code or "UNKNOWN",
-                "time": int(time.time() if timestamp is None else timestamp)}
-
-    def record_service_health(self, service, request, *, success=False, code="", reason=""):
-        keys = self.health_keys(service, request, success=success)
-        if not keys:
-            return
-        event = self.health_event(code, reason, success=success)
-        for key in keys:
-            self.service_health[key] = event
-        try:
-            atomic_json(self.health_path, self.service_health)
-        except OSError:
-            LOG.warning("Could not save service health")
-
-    def service_health_lines(self):
-        keys = ("Telegram havola", "Telegram fayl", "Instagram", "TikTok",
-                "YouTube", "Super Download", "Shazam tanish", "Shazam havola",
-                "MP3 ajratish", "Dumaloq video")
-        historical_errors = {}
-        for error in self.errors.values():
-            if not isinstance(error, dict):
-                continue
-            stamp = error.get("time", 0)
-            if not isinstance(stamp, (int, float)):
-                continue
-            for key in self.health_keys(error.get("service"), error.get("request", "")):
-                if stamp >= historical_errors.get(key, {}).get("time", -1):
-                    historical_errors[key] = self.health_event(
-                        error.get("code"), error.get("reason"), timestamp=stamp)
-        lines = []
-        for key in keys:
-            event = self.service_health.get(key)
-            if not isinstance(event, dict) or event.get("state") not in {"ok", "blocked", "error"}:
-                previous = historical_errors.get(key)
-                platform = "Telegram" if key.startswith("Telegram ") else key
-                count = self.stats.get("platforms", {}).get(platform, 0) if platform in {
-                    "Telegram", "Instagram", "TikTok", "YouTube", "Super Download"} else 0
-                if previous:
-                    detail = "oldingi xatolik: " + previous["code"]
-                    if count:
-                        detail += f"; avvalgi platforma ishlari: {count}"
-                    lines.append(f"🟡 {key}: {detail}; joriy natija noma’lum")
-                elif count:
-                    lines.append(f"🟡 {key}: avvalgi platforma ishlari: {count}; joriy sinov yo‘q")
-                else:
-                    lines.append(f"⚪ {key}: hali tekshirilmagan")
-                continue
-            state = event["state"]
-            code = re.sub(r"[^A-Za-z0-9_-]", "", str(event.get("code", "")))[:80]
-            try:
-                stamp = time.strftime("%d.%m %H:%M", time.gmtime(int(event["time"]) + 5 * 3600))
-            except (KeyError, TypeError, ValueError, OSError, OverflowError):
-                stamp = "vaqt noma’lum"
-            if state == "ok":
-                lines.append(f"🟢 {key}: ish xatosiz tugagan ({stamp})")
-            elif state == "blocked":
-                lines.append(f"🟡 {key}: so‘rov rad etilgan — {code} ({stamp})")
-            else:
-                lines.append(f"🔴 {key}: oxirgi ish xato — {code} ({stamp})")
-        return lines
-
-    async def debug_status(self, user: int):
-        if not self.admin or user != self.admin:
-            await self.tell(user, "Bu buyruq faqat admin uchun.")
-            return
-        import importlib.util
-        from media import ffmpeg_path, node_runtime
-
-        def installed(name):
-            try:
-                return importlib.util.find_spec(name) is not None
-            except (ImportError, ValueError):
-                return False
-
-        async def executable_ok(path):
-            if not path:
-                return False
-            proc = None
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    str(path), "--version" if str(path).lower().find("node") >= 0 else "-version",
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                return await asyncio.wait_for(proc.wait(), 4) == 0
-            except Exception:
-                if proc and proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-                return False
-
-        lines = ["🔎 SkachatQr /debug", "", "Jonli infratuzilma:"]
-        lines.append("🟢 Bot jarayoni: ishlayapti")
-        try:
-            identity = await self.api("getMe", timeout=8)
-            lines.append("🟢 Telegram Bot API: getMe OK")
-        except Exception as exc:
-            identity = None
-            lines.append(f"🔴 Telegram Bot API: {type(exc).__name__}")
-        if identity and self.archive:
-            try:
-                self.archive_ready = await asyncio.wait_for(
-                    self.check_archive(int(identity["id"])), timeout=12)
-                lines.append("🟢 Arxiv kanali: yuborish ruxsati OK" if self.archive_ready
-                             else "🔴 Arxiv kanali: " + (self.archive_issue or "ACCESS"))
-            except asyncio.TimeoutError:
-                lines.append("🟡 Arxiv kanali: tekshiruv vaqti tugadi")
-            except Exception as exc:
-                lines.append(f"🔴 Arxiv kanali: {type(exc).__name__}")
-        else:
-            lines.append("⚪ Arxiv kanali: sozlanmagan yoki API aloqasi yo‘q")
-
-        configured = bool(self.api_id and self.api_hash and self.session_string)
-        if not configured:
-            lines.append("🔴 Telegram user-session: sozlanmagan")
-        elif self.active_downloads:
-            lines.append("🟡 Telegram user-session: sozlangan; faol ish sabab jonli sinov kutadi")
-        else:
-            async def check_session():
-                async with self.user_client() as client:
-                    account = await client.get_me()
-                    return bool(account and account.id)
-            try:
-                ok = await asyncio.wait_for(check_session(), timeout=10)
-                lines.append("🟢 Telegram user-session: login OK" if ok
-                             else "🔴 Telegram user-session: login tasdiqlanmadi")
-            except asyncio.TimeoutError:
-                lines.append("🟡 Telegram user-session: tekshiruv vaqti tugadi")
-            except Exception as exc:
-                lines.append(f"🔴 Telegram user-session: {type(exc).__name__}")
-        try:
-            ffmpeg = ffmpeg_path()
-        except Exception:
-            ffmpeg = None
-        ffmpeg_ok = await executable_ok(ffmpeg)
-        lines.append("🟢 FFmpeg: ishga tushdi" if ffmpeg_ok else "🔴 FFmpeg: ishlamadi")
-        lines.append("🟢 yt-dlp: modul mavjud" if installed("yt_dlp") else "🔴 yt-dlp: modul yo‘q")
-        try:
-            node = node_runtime()
-        except Exception:
-            node = None
-        lines.append("🟢 JavaScript runtime: mavjud" if node else "🔴 JavaScript runtime: topilmadi")
-        recognizer_ok = installed("shazamio") and (ROOT / "recognizer.py").is_file()
-        lines.append("🟢 Shazam: modul va tanish skripti mavjud" if recognizer_ok
-                     else "🔴 Shazam: modul yoki skript yo‘q")
-        try:
-            ram, disk = resources(self.data)
-            lines.append(f"RAM: {ram} | Disk: {disk}")
-        except Exception:
-            lines.append("⚪ RAM / Disk: ma’lumot olinmadi")
-        lines.append(f"Faol ishlar: {len(self.active_downloads)}")
-        lines.extend(["", "Xizmatlarning qayd etilgan oxirgi natijasi (UZT):"])
-        lines.extend(self.service_health_lines())
-        lines.extend(["", "🟢 Bajarilgan · 🔴 Xato · 🟡 Rad etilgan yoki tekshiruv cheklangan · ⚪ Sinov yo‘q",
-                      "Modul mavjudligi platformadan yuklash kafolati emas; natijalar haqiqiy ishlar bajarilganda yangilanadi."])
-        await self.tell(user, "\n".join(lines))
-
     async def record_error(self, user: int, service: str, exc: BaseException, request: str = "") -> None:
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
         stage = getattr(exc, "stage", "") or ""
         reason = getattr(exc, "reason", "") or code.upper()
-        self.record_service_health(service, request, code=code, reason=reason)
         public_ref = getattr(exc, "public_ref", "") or ""
         key = f"{user}:{service}:{code}:{stage}:{reason}:{public_ref}"
         previous = self.errors.get(key) or {}
@@ -1293,7 +1106,6 @@ class Bot(OfficeMixin):
                 finally:
                     PROGRESS.reset(token)
             self.track_success(user,service,request)
-            self.record_service_health(service, request, success=True)
             await progress.update("complete",100,force=True)
             await asyncio.sleep(0.3)
             await progress.close()
@@ -1449,9 +1261,6 @@ class Bot(OfficeMixin):
         command, _, suffix = text.strip().partition(" ")
         command = command.split("@")[0].lower()
         self.purge_cache()
-        if command in {"/debug", "/status"} and message.get("text"):
-            await self.debug_status(user)
-            return
         if await self.office_handle(user,message,text,command):
             return
         if message.get("chat_shared"):
@@ -1538,18 +1347,7 @@ class Bot(OfficeMixin):
             if language:payload["language_code"]=language
             try:await self.api("setMyCommands",payload,timeout=8)
             except Exception:LOG.warning("Telegram /start command registration unavailable")
-        if self.admin:
-            try:
-                await self.api("setMyCommands", {
-                    "scope": {"type": "chat", "chat_id": self.admin},
-                    "commands": [
-                        {"command": "start", "description": "Botni boshlash"},
-                        {"command": "debug", "description": "Xizmatlar diagnostikasi"},
-                    ],
-                }, timeout=8)
-            except Exception:
-                LOG.warning("Admin /debug command registration unavailable")
-        LOG.info("Telegram command lists updated: /start; admin /debug")
+        LOG.info("Telegram command lists updated: /start")
 
     async def poll(self) -> None:
         identity = await self.api("getMe")
@@ -1593,7 +1391,7 @@ class Bot(OfficeMixin):
                     await asyncio.sleep(3)
                 self.purge_cache()
         finally:
-            tasks = list(self.active_downloads.values())
+            tasks = list(self.active_downloads.values()) + list(self.support_tasks.values())
             for task in tasks:
                 task.cancel()
             if self.broadcast_task and not self.broadcast_task.done():
