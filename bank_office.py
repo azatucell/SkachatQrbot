@@ -17,7 +17,7 @@ MENU = {
         "extra": "➕ Qo‘shimcha xizmatlar", "bank": "🏦 Bank tahlili (AI)", "back": "↩️ Qo‘shimcha xizmatlarga",
         "prompt": "🏦 Bank tahlili\n\nBank shartnomasi/ofertasini PDF, rasm (JPEG/PNG/WEBP) yoki matn shaklida yuboring.\n"
                   f"Chegara: {MAX_BYTES // 1024 // 1024} MB, PDF {MAX_PAGES} betgacha.\n\n"
-                  "Tahlil uchun fayl Groq AI xizmatiga yuboriladi. Pasport, karta raqami, PIN, SMS kod va boshqa shaxsiy ma’lumotlarni oldindan yashiring. "
+                  "Tahlil uchun fayl AI xizmatiga yuboriladi. Pasport, karta raqami, PIN, SMS kod va boshqa shaxsiy ma’lumotlarni oldindan yashiring. "
                   "Katta PDF bepul tarifda uzoqroq tahlil qilinishi mumkin. Fayl yuborish orqali tahlilga rozilik bildirasiz.",
         "working": "⏳ Hujjat tahlil qilinmoqda…", "choose": "Qo‘shimcha xizmatni tanlang:",
         "not_configured": "Bank tahlili hozircha sozlanmagan. Keyinroq urinib ko‘ring.",
@@ -26,7 +26,7 @@ MENU = {
         "encrypted": "PDF parol bilan himoyalangan. Parolsiz nusxani yuboring.",
         "format": "PDF, JPEG, PNG, WEBP yoki matn yuboring.",
         "unreadable": "Faylni o‘qib bo‘lmadi. Aniqroq nusxa yuboring.",
-        "rate": "Groq bepul so‘rovlar limiti tugagan. Birozdan keyin qayta urinib ko‘ring.",
+        "rate": "Bepul AI so‘rovlar limiti tugagan. Birozdan keyin qayta urinib ko‘ring.",
         "api": "Tahlilni yakunlab bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
         "busy": "⏳ Boshqa tahlil bajarilmoqda. Birozdan keyin qayta yuboring.",
         "private": "Bank hujjatlari faqat bot bilan shaxsiy chatda tahlil qilinadi.",
@@ -36,7 +36,7 @@ MENU = {
         "extra": "➕ Qosımsha xızmetler", "bank": "🏦 Bank analizi (AI)", "back": "↩️ Qosımsha xızmetlerge",
         "prompt": "🏦 Bank analizi\n\nBank shártnaması/ofertasın PDF, JPEG/PNG/WEBP súwret yamasa tekst túrinde jiberiń.\n"
                   f"Shegi: {MAX_BYTES // 1024 // 1024} MB, PDF {MAX_PAGES} betke shekem.\n\n"
-                  "Analiz ushın fayl Groq AI xızmetine jiberiledi. Pasport, karta nomeri, PIN, SMS kod hám jeke maǵlıwmatlardı jasırıń. "
+                  "Analiz ushın fayl AI xızmetine jiberiledi. Pasport, karta nomeri, PIN, SMS kod hám jeke maǵlıwmatlardı jasırıń. "
                   "Úlken PDF biypul tarifte uzaǵıraq analizlenedi. Fayl jiberiw arqalı analizge razılıq bildiresiz.",
         "working": "⏳ Hújjet analizlenip atır…", "choose": "Qosımsha xızmetti tańlań:",
         "not_configured": "Bank analizi ele sazlanbaǵan. Keyinirek qayta urınıp kóriń.",
@@ -45,7 +45,7 @@ MENU = {
         "encrypted": "PDF parol menen qorǵalǵan. Parolsız nusqanı jiberiń.",
         "format": "PDF, JPEG, PNG, WEBP yamasa tekst jiberiń.",
         "unreadable": "Fayldı oqıp bolmadı. Anıǵıraq nusqa jiberiń.",
-        "rate": "Groq biypul sorawlar limiti tawısılǵan. Keyin urınıp kóriń.",
+        "rate": "Biypul AI sorawlar limiti tawısılǵan. Keyin urınıp kóriń.",
         "api": "Analiz tamamlanbadı. Keyinirek urınıp kóriń.",
         "busy": "⏳ Basqa analiz orınlanıp atır. Keyinirek qayta jiberiń.",
         "private": "Bank hújjetleri tek bot penen jeke chatta analizlenedi.",
@@ -55,7 +55,7 @@ MENU = {
         "extra": "➕ Дополнительные услуги", "bank": "🏦 Анализ банка (ИИ)", "back": "↩️ К дополнительным услугам",
         "prompt": "🏦 Анализ банка\n\nПришлите банковский договор/оферту в PDF, фото (JPEG/PNG/WEBP) или текст.\n"
                   f"Лимит: {MAX_BYTES // 1024 // 1024} МБ, PDF до {MAX_PAGES} страниц.\n\n"
-                  "Для анализа документ передаётся в Groq AI. Скройте паспортные данные, номер карты, PIN, SMS-коды и прочие персональные данные. "
+                  "Для анализа документ передаётся в AI. Скройте паспортные данные, номер карты, PIN, SMS-коды и прочие персональные данные. "
                   "Большой PDF может обрабатываться дольше на бесплатном тарифе. Отправляя документ, вы соглашаетесь на анализ.",
         "working": "⏳ Анализирую документ…", "choose": "Выберите дополнительную услугу:",
         "not_configured": "Анализ банка пока не настроен. Попробуйте позже.",
@@ -64,7 +64,7 @@ MENU = {
         "encrypted": "PDF защищён паролем. Пришлите незашифрованную копию.",
         "format": "Пришлите PDF, JPEG, PNG, WEBP или текст.",
         "unreadable": "Не удалось прочитать файл. Пришлите более чёткую копию.",
-        "rate": "Бесплатный лимит Groq исчерпан. Попробуйте позже.",
+        "rate": "Бесплатный лимит AI исчерпан. Попробуйте позже.",
         "api": "Не удалось завершить анализ. Попробуйте позже.",
         "busy": "⏳ Выполняется другой анализ. Отправьте документ немного позже.",
         "private": "Банковские документы анализируются только в личном чате с ботом.",

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import aiohttp
 from pypdf import PdfReader
 from groq_ai import BANK_TEXT_MODEL, BANK_IMAGE_MODEL, GroqError, chat, configured
+from public_ui import public_text
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 30
@@ -27,21 +28,30 @@ logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 FIELDS = (
     "bank", "product", "interest", "term", "principal", "monthly_payment",
     "total_repayment", "overpayment", "fees", "late_payment",
-    "early_repayment", "risks", "conclusion",
+    "early_repayment", "benefits", "risks", "conclusion",
 )
-LABELS = {
-    "uz": ("Bank yoki tashkilot", "Xizmat/kredit turi", "Yillik foiz (va to‘liq qiymat)",
-           "Muddat va to‘lov jadvali", "Kredit summasi yoki limit", "Oylik to‘lov",
-           "Jami qaytariladigan summa", "Ortiqcha to‘lov", "Komissiyalar va xarajatlar",
-           "Kechikish va jarimalar", "Muddatidan oldin yopish", "Muhim xavfli bandlar", "AI xulosasi"),
-    "kaa": ("Bank yamasa shólkem", "Kredit/xızmet túri", "Jıllıq procent hám tolıq qun",
-            "Múddet hám tólew kestesi", "Kredit summası yamasa limit", "Aylıq tólew",
-            "Jámi qaytarılatuǵın summa", "Artıqsha tólew", "Komissiyalar hám shıǵınlar",
-            "Keshiktiriw hám járiymalar", "Múddetinen aldın jabıw", "Qáwipli bántler", "AI juwmaǵı"),
-    "ru": ("Банк или организация", "Вид услуги/кредита", "Годовая ставка и полная стоимость",
-           "Срок и график", "Сумма или лимит", "Ежемесячный платёж",
-           "Общая сумма возврата", "Переплата", "Комиссии и расходы",
-           "Просрочка и штрафы", "Досрочное погашение", "Важные риски", "Вывод ИИ"),
+REPORT_LABELS = {
+    "uz": {
+        "groups": ("Foiz va muddat", "Qancha to‘laysiz", "Qo‘shimcha xarajat", "Kechiksangiz", "Oldin yopsangiz", "Sizga foydasi", "Sizga xavfi"),
+        "parts": ("Foiz", "Muddat", "Summa/limit", "Oylik", "Jami", "Ortiqcha"),
+        "missing": "Aniqlanmadi", "derived": "Hisob-kitob",
+        "partial": "⚠️ Qisman tahlil: ayrim qismlar o‘qilmadi yoki bepul limit tugadi.",
+        "note": "Aniq summalar va shartlarni bankdan tekshiring.",
+    },
+    "kaa": {
+        "groups": ("Procent hám múddet", "Qansha tóleysiz", "Qosımsha shıǵın", "Keshiktirseńiz", "Aldın japsańız", "Sizge paydası", "Sizge qáwpi"),
+        "parts": ("Procent", "Múddet", "Summa/limit", "Aylıq", "Jámi", "Artıqsha"),
+        "missing": "Anıqlanbadı", "derived": "Esap",
+        "partial": "⚠️ Bólek analiz: ayırım bólimler oqılmadı yamasa biypul limit tawısıldı.",
+        "note": "Anıq summalar hám shártlerdi bankten tekseriń.",
+    },
+    "ru": {
+        "groups": ("Ставка и срок", "Сколько заплатите", "Дополнительные расходы", "При просрочке", "Если погасить раньше", "Ваша выгода", "Ваши риски"),
+        "parts": ("Ставка", "Срок", "Сумма/лимит", "В месяц", "Всего", "Переплата"),
+        "missing": "Не удалось определить", "derived": "Расчёт",
+        "partial": "⚠️ Частичный анализ: некоторые части не прочитаны или бесплатный лимит исчерпан.",
+        "note": "Точные суммы и условия уточните в банке.",
+    },
 }
 COPY = {
     "uz": {"missing": "Hujjatda ko‘rsatilmagan", "page": "bet", "source": "Manba",
@@ -164,7 +174,7 @@ For each found or derived field give a short supporting phrase/clause reference 
 1-based physical PDF page number(s), or image page 1. For pasted text use empty pages and a clause
 reference/short supporting phrase. If not supportable mark missing. Say if the source is unreadable
 or unrelated. Do not echo sensitive identifiers, account details, addresses, signatures, or names of
-individuals. Output at most about 90 words per field; focus on material exact terms.
+individuals. Write naturally as if telling a friend what this deal means for them. Prioritize actual figures and conditions, not legal wording. In benefits explain a concrete advantage supported by the document, and in risks explain concrete disadvantages or obligations (do not repeat fees/late-payment fields). Do not repeat the same term in multiple fields. Keep values to 12–22 words, concise even when there are several numbers; preserve exact conditions and units. Keep page/clause references ONLY in evidence/pages, never in value. No internal AI or developer service names.
 """
 
 
@@ -300,7 +310,7 @@ def make_payload(source: BankInput, language: str, model: str, chunk: Chunk | No
         "For supported fields use found or derived, with short exact evidence and page numbers. "
         "Do not add pages outside this segment. This may be one segment of a longer contract; "
         "do not conclude that absent terms are absent from the whole document. "
-        "Be compact: at most 45 words per value, short evidence. Do not repeat translations."
+        "Be compact: at most 22 words per value (use extra words only to keep essential conditions), short evidence. Do not repeat translations. No formal filler, no source citations in value."
     )
     system = PROMPT + "\n" + constraint + f"\nAnswer in {lang}."
     if chunk.pages:
@@ -385,7 +395,7 @@ def merge_reports(results, partial=False):
         if not entries:
             continue
         # Preserve all distinct terms as space permits, with evidence adjacent.
-        entries = ([e for e in entries if e["status"] == "found"] or entries)[:4]
+        entries = ([e for e in entries if e["status"] == "found"] or entries)[:3]
         merged[key] = {
             "status":"found" if any(e["status"]=="found" for e in entries) else "derived",
             "value":"; ".join(e["value"] for e in entries)[:1600],
@@ -396,35 +406,57 @@ def merge_reports(results, partial=False):
 
 
 def format_report(result: dict, language: str, source: BankInput) -> str:
-    lang = language if language in LABELS else "uz"
+    lang = language if language in REPORT_LABELS else "uz"
     c = COPY[lang]
+    labels = REPORT_LABELS[lang]
     if result["status"] != "ok":
         return c["not_bank"] if result["status"] == "not_bank" else c["reading"]
-    lines = [c["title"]]
-    if result.get("partial"):
-        lines.append({"uz":"⚠️ Qisman tahlil: ayrim qismlar o‘qilmadi yoki bepul limit tugadi. Qolgan qismlarni alohida yuboring.", "kaa":"⚠️ Bólek analiz: ayırım bólimler oqılmadı yamasa biypul limit tawısıldı.", "ru":"⚠️ Частичный анализ: некоторые части не прочитаны или бесплатный лимит исчерпан."}[lang])
     fields = result["fields"]
-    for number, (key, label) in enumerate(zip(FIELDS, LABELS[lang]), 1):
+
+    def value(key):
         field = fields.get(key) or {}
         status = field.get("status")
-        value = str(field.get("value") or "").strip()[:1600]
-        evidence = str(field.get("evidence") or "").strip()[:450]
-        raw_pages = field.get("pages")
-        pages = sorted({p for p in (raw_pages if isinstance(raw_pages, list) else [])
-                        if type(p) is int and source.page_count and 1 <= p <= source.page_count})
-        valid_source = bool(evidence) and (source.page_count is None or bool(pages))
-        if status not in ("found", "derived") or not value or not valid_source:
-            value = ({"uz":"To‘liq aniqlanmadi", "kaa":"Tolıq anıqlanbadı", "ru":"Не удалось определить полностью"}[lang] if result.get("partial") else c["missing"])
-            # An explanatory location is only printed if evidence is supported.
-            if status != "missing" or not valid_source:
-                evidence, pages = "", []
-        elif status == "derived":
-            value = c["derived"] + ": " + value
-        lines.append(f"{number}. {label}: {value}")
-        if evidence:
-            location = (", ".join(map(str, pages)) + " " + c["page"] + " · ") if pages else ""
-            lines.append(f"    {c['source']}: {location}{evidence}")
-    lines.append(c["note"])
+        raw = str(field.get("value") or "").strip()
+        evidence = str(field.get("evidence") or "").strip()
+        pages = field.get("pages")
+        valid_page = isinstance(pages, list) and any(
+            type(p) is int and source.page_count and 1 <= p <= source.page_count
+            for p in pages)
+        if status not in ("found", "derived") or not raw or not evidence or (source.page_count is not None and not valid_page):
+            return ""
+        # References stay internal even if an AI mistakenly includes one in its value.
+        raw = re.sub(r"(?i)\s*\((?:[^()]*(?:\bbet\b|\bpage\b|стр\.|страниц|band|clause)[^()]*)\)", "", raw)
+        raw = re.sub(r"(?i)\s*\[\s*(?:page|p\.|стр\.)?\s*\d+\s*\]", "", raw)
+        raw = " ".join(public_text(raw, lang).split()).strip(" ;")
+        return (labels["derived"] + ": " + raw) if raw and status == "derived" else raw
+
+    bank, product = value("bank"), value("product")
+    title = "🏦 " + " — ".join(dict.fromkeys(v for v in (bank, product) if v)) if bank or product else c["title"]
+    lines = [title]
+    if result.get("partial"):
+        lines.append(labels["partial"])
+    missing = labels["missing"]
+    parts = labels["parts"]
+
+    def group(keys, names):
+        present = [f"{name}: {v}" for key, name in zip(keys, names) if (v := value(key))]
+        absent = [name for key, name in zip(keys, names) if not value(key)]
+        if absent:
+            present.append(f"{missing}: " + ", ".join(absent).lower())
+        return "; ".join(present)
+
+    groups = [
+        group(("interest", "term"), parts[:2]),
+        group(("principal", "monthly_payment", "total_repayment", "overpayment"), parts[2:]),
+        value("fees") or missing,
+        value("late_payment") or missing,
+        value("early_repayment") or missing,
+        value("benefits") or missing,
+        value("risks") or missing,
+    ]
+    for n, (label, val) in enumerate(zip(labels["groups"], groups), 1):
+        lines.append(f"{n}. {label}: {val}")
+    lines.append(labels["note"])
     return "\n\n".join(lines)
 
 

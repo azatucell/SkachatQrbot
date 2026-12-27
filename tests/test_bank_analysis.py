@@ -91,16 +91,20 @@ class BankTests(unittest.TestCase):
         data["fields"]["overpayment"] = {"status": "found", "value": "12345", "evidence": "", "pages": []}
         report = format_report(data, "uz", from_bytes(pdf_bytes()))
         self.assertIn("25%", report)
-        self.assertIn("1 bet", report)
+        self.assertNotIn("1 bet", report)
+        self.assertNotIn("25% yillik", report)
         self.assertNotIn("99 months", report)
         self.assertNotIn("12345", report)
-        for n in range(1, 14):
+        for n in range(1, 8):
             self.assertIn(f"\n{n}. ", report)
-        self.assertIn("Hujjatda ko‘rsatilmagan", report)
+        self.assertIn("Aniqlanmadi", report)
+        self.assertIn("Sizga foydasi", report)
+        self.assertIn("Sizga xavfi", report)
+        self.assertLess(len(report), 650)
 
     def test_locales(self):
         for lang in ("uz", "kaa", "ru"):
-            self.assertIn("13. ", format_report(result(), lang, from_text("text")))
+            self.assertIn("7. ", format_report(result(), lang, from_text("text")))
 
     def test_response_parse_and_errors(self):
         self.assertEqual(parse_response(json.dumps(result())), result())
@@ -170,7 +174,7 @@ class AsyncBankTests(unittest.IsolatedAsyncioTestCase):
     async def test_mock_bank_api(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "fake"}), patch("bank_analysis.aiohttp.ClientSession", FakeSession):
             answer = await analyze(from_text("test loan terms"), "uz")
-        self.assertIn("13. AI xulosasi", answer)
+        self.assertIn("7. Sizga xavfi", answer)
 
     async def test_mock_help_api(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "fake"}):

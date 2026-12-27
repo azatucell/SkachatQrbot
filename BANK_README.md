@@ -7,3 +7,5 @@ PDF sahifa raqamlari saqlangan holda bo‘laklanadi. Uzun PDF ko‘p so‘rov ta
 Faqat shaxsiy chatda: Qo‘shimcha xizmatlar → Bank tahlili (AI) yoki /bank. PDF 30 betgacha, 10 MB gacha. 13 raqamlangan band, sahifa/manba, noaniq ma'lumotlarni to‘qib chiqarish yo‘q. Shaxsiy to‘lov jadvalini bankdan tekshiring.
 
 python -m unittest discover -s tests -p 'test_bank*.py' -v
+
+Yordam faqat bot xizmatlari haqidagi savollarga javob beradi. Shikoyat oynasidan yuborilgan matn va Telegram ID faqat sozlangan adminga yuboriladi; AI yoki media arxiviga uzatilmaydi.

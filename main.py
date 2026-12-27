@@ -29,6 +29,7 @@ from media import (
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
 from office import OfficeMixin
+from public_ui import public_text
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("skachatqr")
@@ -264,7 +265,7 @@ class Bot(OfficeMixin):
 
     async def tell(self, user: int, text: str, *, keyboard: bool = False, post: bool = False,
                    markup: dict | None = None, admin_menu: bool = False, parse_mode: str | None = None) -> dict | None:
-        payload = {"chat_id": user, "text": text[:4000], "link_preview_options": {"is_disabled": True}}
+        payload = {"chat_id": user, "text": public_text(text, self.language(user))[:4000], "link_preview_options": {"is_disabled": True}}
         if parse_mode:
             payload["parse_mode"] = parse_mode
         if markup:

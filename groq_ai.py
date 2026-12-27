@@ -85,5 +85,6 @@ async def help_answer(session, system, text, previous):
         "reasoning_effort": "low",
         "include_reasoning": False,
         "max_completion_tokens": 900,
+        "response_format": {"type":"json_object"},
     }
     return (await chat(session, payload))[:3500]
