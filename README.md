@@ -83,3 +83,14 @@ Instagramda muvaffaqiyatli yetkazilgan bitta post faqat o‘sha foydalanuvchiga 
 
 ## Barqarorlik
 Arxiv uchun Telegram kanal tanlashda minimal post huquqi so‘raladi. Muqobil kanal ID yoki ruxsatli forward post orqali tekshirish mumkin. Ochiq, himoyalangan yoki admin huquqi yetishmagan kanal bo‘yicha aniq admin diagnostikasi beriladi. Arxiv ulanganida oxirgi 10 ta yuborilmagan xatolik guruhi yetkazishga uriniladi. Eski progress tugmalari keyingi ishni bekor qilmaydi. Menyu xabar IDlari restartdan keyin ham saqlanadi, yangi menyu yoki progress xabari muvaffaqiyatli yuborilgach eski menyu va tanlov yozuvi tozalanadi. Faqat foydalanuvchi bevosita yuborgan va sarlavha/ijrochisi aniqlangan MP3 fayllarning Telegram identifikatorlari shaxsiy indeksga yoziladi. Shazam natijasi aynan mos kelsa, o‘sha foydalanuvchiga o‘z fayli qayta yuboriladi; tashqi audio yuklanmaydi.
+
+
+## Kreativ studiyalar — Qo‘shimcha xizmatlar
+
+- Privacy Studio: 3×3 kataklarni tanlab rasmni xiralashtirish yoki `mask 2 5` bilan qora rangda yopish. Maxfiy rasm arxivga yuborilmaydi; mask uchun metadata ko‘chirilmaydi.
+- Caption Studio: 60 soniyagacha videoga yozuv yoki `0-3 | Salom` shaklida qo‘lda vaqtlangan subtitrlar (8 qatordan oshmasin).
+- Sticker Studio: rasmni statik WebP, videoning dastlabki 3 soniyasini ovozsiz WebM stikerga aylantirish.
+- Photo Puzzle: o‘z rasmi bilan 3×3 siljitma pazl; seans 15 daqiqa, 32 faol pazlgacha, qayta ishga tushganda tozalanadi.
+- GIF Maker: video boshlanish vaqti va 1–10 soniya davomiylik bo‘yicha animatsiya yaratadi.
+
+Hamma ish foydalanuvchi yuborgan ruxsatli fayllar bilan amalga oshiriladi. Kirish 20 MB gacha; rasm 12 MP gacha. Bir og‘ir ish navbati, FFmpeg 1 oqim, vaqtinchalik fayllar avtomatik tozalanadi. Qo‘shimcha pullik API yo‘q.

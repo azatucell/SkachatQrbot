@@ -17,6 +17,7 @@ import aiohttp
 from pathlib import Path
 from urllib.parse import urlsplit
 from bank_office import BankOfficeMixin, bank_buttons
+from studios import StudioMixin, STUDIO_BUTTONS
 from groq_ai import GroqError, help_answer
 from support_ux import (SupportUXMixin, SUPPORT_LABELS, complaint_intent, likely_bot_question, parse_help_decision)
 from public_ui import public_text
@@ -190,7 +191,7 @@ def resources(data):
     return (f"{memory} MB" + (f" / {cap} MB" if cap else "") if memory is not None else "—",
             f"{disk.used/1073741824:.2f} / {disk.total/1073741824:.2f} GB")
 
-class OfficeMixin(BankOfficeMixin, SupportUXMixin):
+class OfficeMixin(BankOfficeMixin, SupportUXMixin, StudioMixin):
     def init_office(self, read_json, atomic_json, buttons, old_ui, archive_request):
         self._office_save = atomic_json
         self._office_buttons = buttons
@@ -219,6 +220,7 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
             if str(uid).isdigit():
                 self.stats["users"].setdefault(str(uid),0)
         self.office_screens = {}
+        self.init_studios()
         self.office_message_path=self.data/"office_ui.json"
         raw=read_json(self.office_message_path)
         self.office_messages={int(k):v for k,v in raw.items() if str(k).isdigit() and isinstance(v,int) and v>0}
@@ -383,7 +385,8 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
         elif screen=="save":
             rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="extra":
-            rows=[[self.bank_label(user, "bank")]] + self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
+            studios=list(STUDIO_BUTTONS.values())
+            rows=[[self.bank_label(user, "bank")]] + [studios[i:i+2] for i in range(0,len(studios),2)] + self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
         elif screen=="support":
             rows=[[l("complaint")]]
         elif screen=="complaint_input":
@@ -460,6 +463,7 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
             self.office_screens[user]=screen
             self.bank_screen_changed(user, screen)
             self.complaint_screen_changed(user, screen)
+            self.studio_screen_changed(user, screen)
             if screen != "support":
                 running = self.support_tasks.get(user)
                 if running and not running.done() and running is not asyncio.current_task():
@@ -537,6 +541,7 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
             "It extracts audio from user-provided/authorized media, makes round video messages and recognizes music via Shazam. "
             "Protected posts cannot be forwarded; private posts need permission. A source is needed before conversion. "
             "Under Additional services, Bank analysis accepts PDF, photo or text and explains fees, loan terms, benefits and risks. "
+            "Privacy Studio hides selected photo grid cells (mask uses opaque black); Caption Studio adds manual timed text to video; Sticker Studio makes photo/video stickers; Photo Puzzle makes an interactive sliding puzzle; GIF Maker creates a short GIF. All use files sent by the user. "
             "Do not analyze personal loan terms in Help; direct the user to Bank analysis. "
             "For complaints, use the Adminga shikoyat button. Main menu exits Help. "
             f"The configured web media limit is {self.max_bytes // (1024 * 1024)} MB, up to {self.height}p and {self.duration} seconds. "
@@ -674,6 +679,16 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
             if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
             else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
             return True
+        # Creative-studio uploads are private and bypass normal archive copying.
+        if screen=="extra" and message.get("text") and text in STUDIO_BUTTONS.values():
+            self.defer_ui_press(user,message.get("message_id"))
+            kind=next(k for k,v in STUDIO_BUTTONS.items() if v==text)
+            await self.open_studio(user,kind)
+            return True
+        if screen.startswith("studio_"):
+            navigating=bool(message.get("text") and (command in {"/start","/menu"} or text==self.t(user,"menu")))
+            if not navigating:
+                return await self.studio_handle(user,message,text,command)
         # A bank-selected document is handled here, before the generic media
         # attachment handler; otherwise it could be copied to the archive.
         if screen=="bank":
@@ -786,7 +801,7 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin):
             return True
         if screen=="add_service" and self.is_admin(user):
             name,sep,kind=text.partition("|");name=name.strip();kind=kind.strip()
-            reserved=set(keys)|set(PLATFORMS)|set(LANG_INPUT)|{s for b in self._office_buttons.values() for s in b}|{self.t(user,"menu")}
+            reserved=set(keys)|set(PLATFORMS)|set(LANG_INPUT)|set(STUDIO_BUTTONS.values())|{s for b in self._office_buttons.values() for s in b}|{self.t(user,"menu")}
             valid=kind in {"save","audio","note","recognize"}
             if kind.startswith("https://"):
                 try:

@@ -66,7 +66,7 @@ def likely_bot_question(text, has_history=False):
         return True  # the AI must still check whether the follow-up is in scope
     value = fold(text)
     return bool(re.search(
-        r"skachatqr|\bbot\w*|instagram|tiktok|telegram|youtube|shazam|super\s*download|"
+        r"skachatqr|\bbot\w*|instagram|tiktok|telegram|youtube|shazam|super\s*download|privacy\s*studio|caption\s*studio|sticker\s*studio|photo\s*puzzle|gif\s*maker|"
         r"video|audio|media|mp3|pdf|bank|kredit|save|yukla|skachat|siltem|havola|ss[iy]lka|"
         r"menyu|menu|xizmat|xizmet|yordam|jardem|obuna|agzaliq|xato|qate|ishla|isle|"
         r"qila ol|qilaol|qalay|qanday foydalan|qanday qil|jo'nat|jiber|admin|"

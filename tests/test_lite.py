@@ -417,7 +417,9 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(service,result_keys)
             await press("Qo‘shimcha xizmatlar")
             self.assertEqual(bot.office_screens[9],"extra")
-            self.assertEqual(bot.office_keyboard(9,"extra")["keyboard"],[[{"text":bot.bank_label(9,"bank")}],[{"text":bot.t(9,"menu")}]])
+            from studios import STUDIO_BUTTONS
+            extra_keys=[b["text"] for row in bot.office_keyboard(9,"extra")["keyboard"] for b in row]
+            self.assertEqual(extra_keys,[bot.bank_label(9,"bank"),*STUDIO_BUTTONS.values(),bot.t(9,"menu")])
 
     async def test_admin_new_panel_and_maintenance_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
