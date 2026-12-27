@@ -102,6 +102,14 @@ class BankTests(unittest.TestCase):
         self.assertIn("Sizga xavfi", report)
         self.assertLess(len(report), 650)
 
+    def test_auto_debit_is_not_a_financial_benefit(self):
+        data = result()
+        for key, val in (("benefits", "Avtomatik kartadan yechish qulay"), ("early_repayment", "Oldin bepul yopish mumkin")):
+            data["fields"][key] = {"status":"found","value":val,"evidence":val,"pages":[]}
+        report = format_report(data, "uz", from_text("test"))
+        self.assertIn("6. Sizga foydasi: Oldin bepul yopish mumkin",report)
+        self.assertIn("7. Sizga xavfi: To‘lov avtomatik yechilishi mumkin.",report)
+
     def test_locales(self):
         for lang in ("uz", "kaa", "ru"):
             self.assertIn("7. ", format_report(result(), lang, from_text("text")))

@@ -445,14 +445,31 @@ def format_report(result: dict, language: str, source: BankInput) -> str:
             present.append(f"{missing}: " + ", ".join(absent).lower())
         return "; ".join(present)
 
+    benefit, risk = value("benefits"), value("risks")
+    auto_debit = re.compile(r"(?i)(?:avtomatik|avtomat|автоматич|автоспис).{0,65}(?:yech|yesh|shesh|ushla|alıw|aliw|тóл|tóle|списан|списы|плат)|(?:yech|yesh|shesh|ushla|alıw|aliw|списан|списы|плат).{0,65}(?:avtomatik|avtomat|автоматич)|автоспис")
+    if auto_debit.search(benefit):
+        # Automatic debit consent can be convenient, but is a repayment obligation,
+        # not a financial advantage. Move it to the risk/condition summary.
+        benefit = "; ".join(part for part in benefit.split("; ") if not auto_debit.search(part))
+        if not auto_debit.search(risk):
+            condition = {
+                "uz": "To‘lov avtomatik yechilishi mumkin.",
+                "kaa": "Tólew avtomatik túrde alınıwı múmkin.",
+                "ru": "Платёж может списываться автоматически.",
+            }[lang]
+            risk = " ".join(v for v in (risk, condition) if v)
+        if not benefit:
+            early = value("early_repayment")
+            if re.search(r"(?i)\b(?:bepul|biypul|бесплатно)\b|(?:0\s*(?:so[ʻ‘’'m]|сум|руб))", early):
+                benefit = early
     groups = [
         group(("interest", "term"), parts[:2]),
         group(("principal", "monthly_payment", "total_repayment", "overpayment"), parts[2:]),
         value("fees") or missing,
         value("late_payment") or missing,
         value("early_repayment") or missing,
-        value("benefits") or missing,
-        value("risks") or missing,
+        benefit or missing,
+        risk or missing,
     ]
     for n, (label, val) in enumerate(zip(labels["groups"], groups), 1):
         lines.append(f"{n}. {label}: {val}")
