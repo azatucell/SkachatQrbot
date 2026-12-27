@@ -1391,7 +1391,7 @@ class Bot(OfficeMixin):
                     await asyncio.sleep(3)
                 self.purge_cache()
         finally:
-            tasks = list(self.active_downloads.values()) + list(self.support_tasks.values())
+            tasks = list(self.active_downloads.values()) + list(self.support_tasks.values()) + list(self.bank_tasks.values())
             for task in tasks:
                 task.cancel()
             if self.broadcast_task and not self.broadcast_task.done():
@@ -1443,3 +1443,4 @@ if __name__ == "__main__":
         # Never print arbitrary exception details: URLs and secrets can appear in them.
         LOG.error("Startup failed: %s. Check required env vars, token and network.", type(exc).__name__)
         sys.exit(1)
+

@@ -15,6 +15,7 @@ from collections import OrderedDict
 import aiohttp
 from pathlib import Path
 from urllib.parse import urlsplit
+from bank_office import BankOfficeMixin, bank_buttons
 
 LOG = logging.getLogger("skachatqr.office")
 SUB_REQUEST_ID = 73422
@@ -181,7 +182,7 @@ def resources(data):
     return (f"{memory} MB" + (f" / {cap} MB" if cap else "") if memory is not None else "—",
             f"{disk.used/1073741824:.2f} / {disk.total/1073741824:.2f} GB")
 
-class OfficeMixin:
+class OfficeMixin(BankOfficeMixin):
     def init_office(self, read_json, atomic_json, buttons, old_ui, archive_request):
         self._office_save = atomic_json
         self._office_buttons = buttons
@@ -224,6 +225,7 @@ class OfficeMixin:
         self.pending_shazam_upload=set()
         self.broadcast_pending=None
         self.broadcast_task=None
+        self.init_bank(read_json, atomic_json)
 
     def archive_hint(self,user,reason=None):
         code=reason or getattr(self,"archive_issue","ARCHIVE_NOT_SELECTED")
@@ -372,7 +374,7 @@ class OfficeMixin:
         elif screen=="save":
             rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="extra":
-            rows=self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
+            rows=[[self.bank_label(user, "bank")]] + self.rows_of_three([self.custom_label(name,kind) for name,kind in self.office_settings["services"].items()])
         elif screen=="result":
             rows=[[c,b,a]] if source and source.kind=="video" else [[c,a]] if source and source.kind=="audio" else []
         elif screen=="language":
@@ -443,6 +445,7 @@ class OfficeMixin:
             msg=await self.tell(user,text,markup=markup or self.office_keyboard(user,screen),parse_mode="HTML" if greet or screen=="stats" and self.is_admin(user) else None)
             if msg is None:return
             self.office_screens[user]=screen
+            self.bank_screen_changed(user, screen)
             if screen != "support":
                 running = self.support_tasks.get(user)
                 if running and not running.done():
@@ -689,6 +692,20 @@ class OfficeMixin:
             if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
             else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
             return True
+        # A bank-selected document is handled here, before the generic media
+        # attachment handler; otherwise it could be copied to the archive.
+        if screen=="bank":
+            back=message.get("text") and (command in {"/start","/menu"} or text==self.t(user,"menu"))
+            if not back:
+                if message.get("text") and command=="/cancel":
+                    self.defer_ui_press(user,message.get("message_id"))
+                    await self.show_screen(user,"main")
+                elif message.get("text") and text in bank_buttons():
+                    self.defer_ui_press(user,message.get("message_id"))
+                    await self.open_bank(user)
+                else:
+                    await self.queue_bank(user,message)
+                return True
         if not message.get("text"):return False
         if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
             if text and message.get("text"):self.defer_ui_press(user,message.get("message_id"))
@@ -706,6 +723,10 @@ class OfficeMixin:
                 # Even messages such as "Instagram" are AI questions in Help;
                 # never forward them to the administrator or treat them as downloads.
                 await self.queue_support(user,text)
+            return True
+        if message.get("text") and (screen=="extra" and text in bank_buttons() or command=="/bank"):
+            self.defer_ui_press(user,message.get("message_id"))
+            await self.open_bank(user)
             return True
         if screen=="broadcast_input" and self.is_admin(user):
             self.defer_ui_press(user,message.get("message_id"))
@@ -742,7 +763,7 @@ class OfficeMixin:
                 self.office_settings["maintenance"]=action=="maintenance_on"
                 self.save_office()
                 if self.office_settings["maintenance"]:
-                    for uid,task in list(self.active_downloads.items()):
+                    for uid,task in list(self.active_downloads.items()) + list(self.bank_tasks.items()):
                         if not self.is_admin(uid) and not task.done():task.cancel()
                 await self.show_screen(user,"maintenance")
             elif action=="services":await self.show_screen(user,"services")
@@ -800,3 +821,4 @@ class OfficeMixin:
             else:await self.show_screen(user,"waiting",text+"\n\n"+custom)
             return True
         return False
+
