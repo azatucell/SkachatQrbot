@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import tempfile
 import traceback
 import glob
@@ -266,7 +267,7 @@ def save_watermark_setting(enabled: bool) -> None:
     )
     temporary_path.replace(SETTINGS_PATH)
 # A numeric channel ID can override this private invite link in FadeHost.
-ARCHIVE_CHANNEL = os.getenv("ARCHIVE_CHANNEL_ID", "").strip() or "https://t.me/+Sk9qJ5FMT6kwMTNi"
+ARCHIVE_CHANNEL = os.getenv("ARCHIVE_CHANNEL_ID", "").strip()
 
 if not BOT_TOKEN or not API_ID or not API_HASH or not SESSION_STRING:
     raise RuntimeError("BOT_TOKEN, API_ID, API_HASH hám SESSION_STRING environment variables kerek.")
@@ -282,6 +283,7 @@ bot = Bot(token=BOT_TOKEN, session=bot_session)
 dp = Dispatcher()
 user_client = None
 archive_chat_id = None
+PO_TOKEN_READY = False
 active_downloads: dict[int, asyncio.Task] = {}
 pending_audio_requests: dict[int, int] = {}  # archive audio message ID -> requesting user ID
 pending_video_note_requests: dict[int, int] = {}  # archive video message ID -> requesting user ID
@@ -618,8 +620,20 @@ async def update_progress(status: Message, phase: str, current: int, total: int)
 async def resolve_archive_channel():
     """Resolve the configured private invite link to its numeric channel ID."""
     value = ARCHIVE_CHANNEL
+    if not value:
+        raise ValueError("ARCHIVE_CHANNEL_ID is not configured.")
     if value.lstrip("-").isdigit():
-        return int(value)
+        channel_id = int(value)
+        # In-memory sessions may need to populate the peer cache once.
+        try:
+            await user_client.get_chat(channel_id)
+        except PeerIdInvalid:
+            async for dialog in user_client.get_dialogs(limit=200):
+                if dialog.chat.id == channel_id:
+                    break
+            else:
+                raise ValueError("Archive channel was not found in the user session's dialogs.")
+        return channel_id
 
     if "t.me/+" in value or "joinchat/" in value:
         # Pyrogram/Pyrofork exposes CheckChatInvite through its raw API;
@@ -660,10 +674,10 @@ async def add_video_watermark(source: Path, output: Path, status: Message, durat
         "[0:v][wm]overlay=x=W-w-24:y=H-h-24:format=auto,format=yuv420p[v]"
     )
     cmd = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-noautorotate",
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", "-noautorotate",
         "-i", str(source), "-i", str(logo_path), "-filter_complex", vf,
         "-map", "[v]", "-map", "0:a?", "-map_metadata", "0",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "10",
         "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy",
         "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(output),
     ]
@@ -706,20 +720,30 @@ async def add_video_watermark(source: Path, output: Path, status: Message, durat
     return output
 
 
-async def make_iphone_compatible_video(source: Path, output: Path) -> Path:
+async def make_iphone_compatible_video(source: Path, output: Path, info: dict | None = None) -> Path:
     """Create a broadly iPhone-compatible MP4 while preserving frame size and aspect ratio.
 
     Always encode video as H.264/yuv420p and audio as AAC. Remuxing alone is
     insufficient when the source uses an unsupported codec inside an MP4/MOV.
     """
+    # A known compatible MP4 does not need a costly second encoding.
+    info = info or {}
+    video_codec = str(info.get("vcodec") or "").lower()
+    audio_codec = str(info.get("acodec") or "").lower()
+    if (
+        source.suffix.lower() == ".mp4"
+        and video_codec.startswith(("avc1", "h264"))
+        and (audio_codec.startswith(("mp4a", "aac")) or audio_codec == "none")
+    ):
+        return source
     target = output.with_suffix(".mp4")
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
         "-i", str(source),
         "-map", "0:v:0", "-map", "0:a:0?",
         "-map_metadata", "0",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-tag:v", "avc1",
         "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
@@ -1610,7 +1634,7 @@ async def audio_yes_handler(callback: CallbackQuery):
             audio_path = Path(temp_dir) / "extracted_audio.mp3"
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             audio_cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(video_path), "-vn", "-map", "0:a:0",
                 "-codec:a", "libmp3lame", "-q:a", "2", str(audio_path),
             ]
@@ -1688,10 +1712,10 @@ async def video_note_yes_handler(callback: CallbackQuery):
                 await bot.send_message(callback.message.chat.id, tr(callback.from_user.id, "video_note_too_long"))
             note_duration = min(source_duration, 60.0)
             note_cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(video_path),
                 "-vf", "scale=480:480:force_original_aspect_ratio=increase,crop=480:480",
-                "-t", "60", "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
+                "-t", "60", "-r", "30", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast",
                 "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
                 "-movflags", "+faststart", str(note_path),
             ]
@@ -1806,7 +1830,7 @@ async def song_pick_handler(callback: CallbackQuery):
             mp3_path = Path(temp_dir) / "selected_song.mp3"
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             convert_cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(source_audio), "-vn", "-codec:a", "libmp3lame",
                 "-q:a", "2", str(mp3_path),
             ]
@@ -1861,7 +1885,7 @@ async def handle_platform_link(message: Message, url: str):
     try:
         if not archive_chat_id:
             logger.error("Platform media request received but private archive channel is unavailable.")
-            await safe_delete_message(status)
+            await status.edit_text(archive_unavailable_text(user_id), reply_markup=None)
             return
         with tempfile.TemporaryDirectory(prefix="skachatqr_platform_") as temp_dir:
             loop = asyncio.get_running_loop()
@@ -1906,16 +1930,16 @@ async def handle_platform_link(message: Message, url: str):
                     "extractor_retries": 3,
                     "socket_timeout": 35,
                 })
-                options["extractor_args"] = {
-                    "youtube": {
-                        # Keep the proven fallback clients: mweb uses PO tokens,
-                        # while tv/web_safari can expose alternate playable formats.
-                        "player_client": ["mweb", "tv", "web_safari"],
-                    },
-                    "youtubepot-bgutilscript": {
-                        "server_home": [str(Path(__file__).parent / "bgutil-ytdlp-pot-provider" / "server")]
-                    },
-                }
+                if PO_TOKEN_READY:
+                    options["extractor_args"] = {
+                        "youtube": {
+                            # Use these clients only with the prebuilt provider.
+                            "player_client": ["mweb", "tv", "web_safari"],
+                        },
+                        "youtubepot-bgutilscript": {
+                            "server_home": [str(Path(__file__).parent / "bgutil-ytdlp-pot-provider" / "server")]
+                        },
+                    }
             def download():
                 with yt_dlp.YoutubeDL(options) as ydl:
                     return ydl.extract_info(url, download=True)
@@ -1935,7 +1959,7 @@ async def handle_platform_link(message: Message, url: str):
             if watermark_enabled:
                 upload_path = await add_video_watermark(media_path, Path(temp_dir) / "watermarked_video.mp4", status, duration)
             upload_path = await make_iphone_compatible_video(
-                upload_path, Path(temp_dir) / "iphone_compatible_video.mp4"
+                upload_path, Path(temp_dir) / "iphone_compatible_video.mp4", info
             )
             await update_progress(status, "video", 88, 100)
             last_archive_percent = {"value": -2}
@@ -1997,7 +2021,7 @@ async def handle_super_download_link(message: Message, url: str):
     try:
         if not archive_chat_id:
             logger.error("Super Download requested but private archive channel is unavailable.")
-            await safe_delete_message(status)
+            await status.edit_text(archive_unavailable_text(user_id), reply_markup=None)
             return
 
         with tempfile.TemporaryDirectory(prefix="skachatqr_super_") as temp_dir:
@@ -2073,7 +2097,7 @@ async def handle_super_download_link(message: Message, url: str):
 
             if is_video:
                 media_path = await make_iphone_compatible_video(
-                    media_path, Path(temp_dir) / "iphone_compatible_video.mp4"
+                    media_path, Path(temp_dir) / "iphone_compatible_video.mp4", info
                 )
                 archived = await user_client.send_video(
                     archive_chat_id,
@@ -2141,6 +2165,9 @@ async def handle_super_download_link(message: Message, url: str):
 
 async def get_last_video_for_menu(message: Message) -> int | None:
     user_id = message.from_user.id
+    if not archive_chat_id:
+        await message.answer(archive_unavailable_text(user_id))
+        return None
     video_message_id = last_video_requests.get(user_id)
     if not video_message_id:
         return None
@@ -2173,7 +2200,7 @@ async def menu_song_search(message: Message) -> None:
                 for sample_index, offset in enumerate(sample_offsets, start=1):
                     audio_path = Path(temp_dir) / f"recognition_{sample_index}.mp3"
                     extract_cmd = [
-                        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                         "-ss", str(offset), "-i", str(video_path),
                         "-vn", "-map", "0:a:0", "-t", "12",
                         "-ac", "1", "-ar", "44100",
@@ -2257,7 +2284,7 @@ async def menu_audio_download(message: Message) -> None:
             audio_path = Path(temp_dir) / "audio_SkachatQr_bot.mp3"
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             audio_cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(video_path), "-vn", "-map", "0:a:0",
                 "-codec:a", "libmp3lame", "-q:a", "2", str(audio_path),
             ]
@@ -2303,10 +2330,10 @@ async def menu_video_note(message: Message) -> None:
                 await message.answer(tr(user_id, "video_note_too_long"))
             note_duration = min(source_duration, 60.0)
             note_cmd = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(video_path),
                 "-vf", "scale=480:480:force_original_aspect_ratio=increase,crop=480:480",
-                "-t", "60", "-r", "30", "-c:v", "libx264", "-preset", "veryfast",
+                "-t", "60", "-r", "30", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast",
                 "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
                 "-movflags", "+faststart", str(note_path),
             ]
@@ -2334,6 +2361,20 @@ async def menu_video_note(message: Message) -> None:
         active_menu_actions.pop(user_id, None)
 
 
+def media_busy() -> bool:
+    """Allow one heavy download or menu action at a time on small hosting."""
+    return bool(active_menu_actions) or any(not task.done() for task in active_downloads.values())
+
+
+def archive_unavailable_text(user_id: int) -> str:
+    lang = user_languages.get(str(user_id), "kaa")
+    return {
+        "kaa": "⚠️ Arxiv kanalı sazlanbaǵan. Keyinirek qayta urınıń.",
+        "ru": "⚠️ Архивный канал не настроен. Попробуйте позже.",
+        "uz": "⚠️ Arxiv kanali sozlanmagan. Keyinroq urinib ko‘ring.",
+    }.get(lang, "⚠️ Arxiv kanali sozlanmagan. Keyinroq urinib ko‘ring.")
+
+
 @dp.message(lambda message: bool(message.text) and message.text in MENU_BUTTON_TEXTS)
 async def main_menu_button_handler(message: Message):
     user_id = message.from_user.id
@@ -2350,7 +2391,8 @@ async def main_menu_button_handler(message: Message):
         tr(user_id, "menu_video_note"),
         tr(user_id, "menu_audio_download"),
     }:
-        if user_id in active_menu_actions or user_id in active_downloads:
+        if media_busy():
+            await message.answer(tr(user_id, "wait"))
             return
         active_menu_actions[user_id] = text
         try:
@@ -2367,8 +2409,9 @@ async def main_menu_button_handler(message: Message):
 @dp.message(F.text)
 async def link_handler(message: Message):
     user_id = message.from_user.id
-    running_task = active_downloads.get(user_id)
-    if running_task and not running_task.done():
+    if media_busy():
+        if parse_post_link(message.text) or re.search(r"https?://[^\\s]+", message.text or "", re.IGNORECASE):
+            await message.answer(tr(user_id, "wait"))
         return
 
     platform_match = PLATFORM_URL_RE.search(message.text or "")
@@ -2387,7 +2430,7 @@ async def link_handler(message: Message):
     # Only Telegram work is changed. Other platform/menu handlers stay intact.
     if not archive_chat_id:
         logger.error("Telegram archive channel is unavailable.")
-        await message.answer(tr(user_id, "no_media"))
+        await message.answer(archive_unavailable_text(user_id))
         return
 
     source_chat_id, source_message_id = parsed
@@ -2574,7 +2617,7 @@ async def send_loading_sticker(message: Message):
             png_path.write_bytes(base64.b64decode(logo_b64.read_text(encoding="ascii").strip()))
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             process = await asyncio.create_subprocess_exec(
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
                 "-i", str(png_path),
                 "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba",
                 "-frames:v", "1", "-c:v", "libwebp", "-lossless", "1", "-q:v", "80",
@@ -2593,34 +2636,21 @@ async def send_loading_sticker(message: Message):
         return None
 
 
-def ensure_pot_provider() -> None:
-    """Install and compile the cookies-free bgutil PO Token script provider."""
-    repo_dir = Path(__file__).parent / "bgutil-ytdlp-pot-provider"
-    server_dir = repo_dir / "server"
-    built_entry = server_dir / "build" / "main.js"
-    if built_entry.is_file():
-        logger.info("bgutil PO Token script provider is already built.")
-        return
-    if not (repo_dir / ".git").exists():
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "--branch", "2.0.2",
-             "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git", str(repo_dir)],
-            check=True, timeout=240,
-        )
-    subprocess.run(["npm", "ci"], cwd=server_dir, check=True, timeout=600)
-    subprocess.run(["npx", "tsc"], cwd=server_dir, check=True, timeout=240)
-    if not built_entry.is_file():
-        raise RuntimeError("bgutil PO Token provider build/main.js tabılmadı.")
-    logger.info("bgutil PO Token script provider installed and compiled.")
+def ensure_pot_provider() -> bool:
+    """Use a prebuilt provider if available; never build packages at bot startup."""
+    built_entry = Path(__file__).parent / "bgutil-ytdlp-pot-provider" / "server" / "build" / "main.js"
+    ready = built_entry.is_file() and bool(shutil.which("node"))
+    if ready:
+        logger.info("Prebuilt YouTube PO Token provider is available.")
+    else:
+        logger.warning("YouTube PO Token provider is not installed; using yt-dlp defaults. Some YouTube links may fail.")
+    return ready
 
 
 async def main():
-    global user_client, archive_chat_id
+    global user_client, archive_chat_id, PO_TOKEN_READY
 
-    try:
-        await asyncio.to_thread(ensure_pot_provider)
-    except Exception:
-        logger.exception("Cookies-free YouTube PO Token provider could not be prepared; YouTube downloads may fail.")
+    PO_TOKEN_READY = ensure_pot_provider()
 
     user_client = Client(
         "skachatqr_user",
@@ -2628,13 +2658,26 @@ async def main():
         api_hash=API_HASH,
         session_string=SESSION_STRING,
         in_memory=True,
+        workers=2,
+        no_updates=True,
+        max_concurrent_transmissions=1,
     )
 
     try:
         await user_client.start()
         logger.info("Telegram user client is ready.")
-        archive_chat_id = await resolve_archive_channel()
-        logger.info("Private archive channel resolved: %s", archive_chat_id)
+        # Missing or expired archive configuration must not terminate the bot.
+        try:
+            candidate = await resolve_archive_channel()
+            me = await bot.get_me()
+            member = await bot.get_chat_member(candidate, me.id)
+            if member.status not in {"administrator", "creator"}:
+                raise RuntimeError("The bot must be administrator in the archive channel.")
+            archive_chat_id = candidate
+            logger.info("Private archive channel ready.")
+        except Exception as exc:
+            archive_chat_id = None
+            logger.warning("Archive channel unavailable (%s). Configure ARCHIVE_CHANNEL_ID and restart.", type(exc).__name__)
 
         # Show /admin only in the administrator's Telegram command menu.
         await bot.set_my_commands(
@@ -2654,11 +2697,6 @@ async def main():
                 scope=BotCommandScopeChat(chat_id=ADMIN_ID),
             )
 
-        # Confirm the bot can read/copy posts from the private archive channel.
-        me = await bot.get_me()
-        member = await bot.get_chat_member(archive_chat_id, me.id)
-        if member.status not in {"administrator", "creator"}:
-            raise RuntimeError("Bot arxiv kanalda admin emes. Botqa admin huqıqın beriń.")
         signal_task = asyncio.create_task(xauusd_signal_watcher(), name="xauusd-m5-signal-watcher")
         try:
             await dp.start_polling(bot)
