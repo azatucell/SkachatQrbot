@@ -47,9 +47,23 @@ def _q_view(local, records, details=False, data_path="."):
             continue
     rows.sort(key=lambda r:float(r.get("updated",r.get("time",0))), reverse=True)
     lines = [_Q_MENU]
+    state_path=Path(os.getenv("QARAVUL_STATUS_PATH","data/qaravul-status.json"))
+    snapshot={}
+    try:
+        if state_path.stat().st_size <= 131072:
+            parsed=json.loads(state_path.read_text())
+            if isinstance(parsed,dict) and 0<=now-float(parsed.get("checked_at",0))<=(4500 if parsed.get("mode")=="scheduled_hourly" else 120):
+                snapshot=parsed
+    except (OSError,ValueError,TypeError):
+        pass
+    bots=snapshot.get("bots",{})
+    if not isinstance(bots,dict):bots={}
     key = os.getenv("QARAVUL_READ_KEY", "").strip()
     for name, ident in _Q_BOTS.items():
         state = "Online (joriy bot)" if name == local else "Tekshirilmagan"
+        entry=bots.get(name,{})
+        if isinstance(entry,dict) and name!=local:
+            state={"running":"Online (oxirgi tekshiruv)","offline":"Offline","starting":"Ishga tushmoqda","installing":"O‘rnatilmoqda","stopping":"To‘xtamoqda"}.get(entry.get("state"),state)
         if key:
             try:
                 req = Request("https://bot-hosting.net/api/v1/deployments/"+ident,
@@ -74,23 +88,17 @@ def _q_view(local, records, details=False, data_path="."):
         lines.append("RAM: %d / %s MB"%(int(cur)//1048576,str(int(cap)//1048576) if cap.isdigit() else "?"))
     except (OSError,ValueError):
         lines.append("RAM: tekshirilmagan")
-    state_path=Path(os.getenv("QARAVUL_STATUS_PATH","data/qaravul-status.json"))
-    snapshot={}
-    try:
-        if state_path.stat().st_size <= 131072:
-            parsed=json.loads(state_path.read_text())
-            if isinstance(parsed,dict) and 0<=now-float(parsed.get("checked_at",0))<=120:
-                snapshot=parsed
-    except (OSError,ValueError,TypeError):
-        pass
     incidents=snapshot.get("incidents",[])
     incidents=[x for x in incidents if isinstance(x,dict) and x.get("state") in
                {"detected","testing","repairing","deploying","blocked"}] if isinstance(incidents,list) else []
-    lines.append("Qaravul agenti: "+("heartbeat faol" if snapshot else "ulanmagan / heartbeat yo‘q"))
+    hourly=snapshot.get("mode")=="scheduled_hourly"
+    lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "oxirgi tekshiruv mavjud emas"))
+    if snapshot:lines.append("Oxirgi tekshiruv: %d daqiqa oldin"%int((now-float(snapshot["checked_at"]))/60))
     lines.append("Faol xatoliklar: "+(str(len(incidents)) if snapshot else "tekshirilmagan"))
     lines.append("Oxirgi 24 soat ("+local+"): "+str(len(rows))+" xatolik guruhi")
+    if hourly:lines.append("Keyingi tekshiruv: soatlik; uzluksiz daemon emas.")
     if not snapshot:
-        lines.append("Avtomatik ta’mirlash agenti hali ulanmagan.")
+        lines.append("Qaravulning yangilangan tekshiruv natijasi kutilmoqda.")
     if details:
         for item in incidents[:5]:
             lines.append("\n"+_q_text(item.get("bot",""))+" · "+_q_text(item.get("service",""))+
