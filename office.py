@@ -22,6 +22,88 @@ from groq_ai import GroqError, help_answer
 from support_ux import (SupportUXMixin, SUPPORT_LABELS, complaint_intent, likely_bot_question, parse_help_decision)
 from public_ui import public_text
 
+
+# Qaravul admin view: read-only, never treats historical errors as a completed repair.
+_Q_MENU = "🛡 QARAVUL 24/7"
+_Q_DETAIL = "🛠 Tuzatish holati"
+_Q_BACK = "⬅️ Admin ofis"
+_Q_BOTS = {"SkachatQr": "317c4d06-5202-4df6-ba54-0b8c6db35d2a",
+           "KinoZoneQR": "52f652c9-0d81-40ba-889f-28ee0add3f0f"}
+
+def _q_text(value):
+    return re.sub(r"[^A-Za-z0-9 _./:\-ʻ‘’]", "?", str(value))[:100]
+
+def _q_view(local, records, details=False, data_path="."):
+    import shutil
+    from urllib.request import Request, urlopen
+    now = time.time()
+    rows = []
+    for record in records:
+        try:
+            record = dict(record)
+            if 0 <= now-float(record.get("updated", record.get("time", 0))) <= 86400:
+                rows.append(record)
+        except (TypeError, ValueError):
+            continue
+    rows.sort(key=lambda r:float(r.get("updated",r.get("time",0))), reverse=True)
+    lines = [_Q_MENU]
+    key = os.getenv("QARAVUL_READ_KEY", "").strip()
+    for name, ident in _Q_BOTS.items():
+        state = "Online (joriy bot)" if name == local else "Tekshirilmagan"
+        if key:
+            try:
+                req = Request("https://bot-hosting.net/api/v1/deployments/"+ident,
+                              headers={"Authorization":"Bearer "+key})
+                with urlopen(req,timeout=3) as response:
+                    obj=json.load(response)
+                obj=obj.get("deployment",obj)
+                raw=obj.get("state","unknown")
+                state={"running":"Online","offline":"Offline","starting":"Ishga tushmoqda",
+                       "installing":"O‘rnatilmoqda","stopping":"To‘xtamoqda"}.get(raw,"Tekshirilmagan")
+            except Exception:
+                state += " (hosting API javob bermadi)"
+        lines.append(name+": "+state)
+    try:
+        usage=shutil.disk_usage(data_path)
+        lines.append("Disk: %.0f%% band"%(100*usage.used/usage.total))
+    except (OSError,ZeroDivisionError):
+        lines.append("Disk: tekshirilmagan")
+    try:
+        cur=Path("/sys/fs/cgroup/memory.current").read_text().strip()
+        cap=Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        lines.append("RAM: %d / %s MB"%(int(cur)//1048576,str(int(cap)//1048576) if cap.isdigit() else "?"))
+    except (OSError,ValueError):
+        lines.append("RAM: tekshirilmagan")
+    state_path=Path(os.getenv("QARAVUL_STATUS_PATH","data/qaravul-status.json"))
+    snapshot={}
+    try:
+        if state_path.stat().st_size <= 131072:
+            parsed=json.loads(state_path.read_text())
+            if isinstance(parsed,dict) and 0<=now-float(parsed.get("checked_at",0))<=120:
+                snapshot=parsed
+    except (OSError,ValueError,TypeError):
+        pass
+    incidents=snapshot.get("incidents",[])
+    incidents=[x for x in incidents if isinstance(x,dict) and x.get("state") in
+               {"detected","testing","repairing","deploying","blocked"}] if isinstance(incidents,list) else []
+    lines.append("Qaravul agenti: "+("heartbeat faol" if snapshot else "ulanmagan / heartbeat yo‘q"))
+    lines.append("Faol xatoliklar: "+(str(len(incidents)) if snapshot else "tekshirilmagan"))
+    lines.append("Oxirgi 24 soat ("+local+"): "+str(len(rows))+" xatolik guruhi")
+    if not snapshot:
+        lines.append("Avtomatik ta’mirlash agenti hali ulanmagan.")
+    if details:
+        for item in incidents[:5]:
+            lines.append("\n"+_q_text(item.get("bot",""))+" · "+_q_text(item.get("service",""))+
+                         "\nHolat: "+_q_text(item.get("state",""))+" · "+_q_text(item.get("code","")))
+        for item in rows[:5]:
+            lines.append("\nQayd etilgan: "+_q_text(item.get("service",""))+
+                         " · "+_q_text(item.get("reason",item.get("kind",item.get("code",""))))+
+                         "\nTakror: "+_q_text(item.get("count",1)))
+        if not incidents and not rows:
+            lines.append("Yaqinda qayd etilgan xatolik yo‘q.")
+    return "\n".join(lines), bool(incidents or rows)
+
+
 LOG = logging.getLogger("skachatqr.office")
 SUB_REQUEST_ID = 73422
 GREETING = "Assalomu alaykum va rahmatullohi va barokatuh!"
@@ -156,7 +238,7 @@ LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷�
 LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
 RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance"}
+ADMIN_SCREENS = {"admin","archive","subscription","stats","services","add_service","remove_service","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance","qaravul"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -396,7 +478,7 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin, StudioMixin):
         elif screen=="language":
             rows=self.rows_of_three(list(LANG_CHOICES))
         elif screen in {"admin","archive","archive_manual"}:
-            rows=[[l("sub"),l("stats"),l("services")],[l("broadcast"),l("maintenance")]]
+            rows=[[l("sub"),l("stats"),l("services")],[l("broadcast"),l("maintenance")],[_Q_MENU]]
         elif screen=="maintenance":
             rows=[[l("maintenance_off") if self.office_settings.get("maintenance") else l("maintenance_on")]]
         elif screen=="subscription":
@@ -647,10 +729,25 @@ class OfficeMixin(BankOfficeMixin, SupportUXMixin, StudioMixin):
                 except Exception as exc:LOG.warning("AI support task failed: %s",type(exc).__name__)
         task.add_done_callback(done)
 
+    async def qaravul_panel(self,user,details=False):
+        if not self.is_admin(user):return
+        text,errors=await asyncio.to_thread(_q_view,"SkachatQr",list(self.errors.values()),details,self.data)
+        rows=[[_Q_MENU]]
+        if errors:rows.append([_Q_DETAIL])
+        rows.append([_Q_BACK])
+        markup={"keyboard":[[{"text":x} for x in row] for row in rows],"resize_keyboard":True,"is_persistent":True}
+        await self.show_screen(user,"qaravul",text,markup=markup)
+
     async def office_handle(self,user,message,text,command):
         """Only handles menu presses or a screen-specific text input."""
         screen=self.office_screens.get(user,"main")
         l=lambda k:self.office_label(user,k)
+        if message.get("text") and text in {_Q_MENU,_Q_DETAIL,_Q_BACK} and (screen=="qaravul" or text!=_Q_BACK):
+            if self.is_admin(user) and screen in {"admin","qaravul"}:
+                self.defer_ui_press(user,message.get("message_id"))
+                if text==_Q_BACK:await self.show_screen(user,"admin")
+                else:await self.qaravul_panel(user,text==_Q_DETAIL)
+            return True
         shared=message.get("chat_shared")
         if shared and shared.get("request_id")==SUB_REQUEST_ID:
             self.defer_ui_press(user,message.get("message_id"))
