@@ -47,6 +47,14 @@ def _q_view(local, records, details=False, data_path="."):
                 snapshot=parsed
     except (OSError,ValueError,TypeError):
         pass
+    local_snapshot={}
+    try:
+        live_path=Path(os.getenv("QARAVUL_LIVE_PATH") or str(Path(data_path)/"qaravul-live.json"))
+        if live_path.stat().st_size <= 524288:
+            live=json.loads(live_path.read_text())
+            if isinstance(live,dict) and live.get("bot")==local and 0<=now-float(live.get("checked_at",0))<=10:
+                local_snapshot=live
+    except (OSError,ValueError,TypeError):pass
     bots=snapshot.get("bots",{})
     if not isinstance(bots,dict):bots={}
     key = os.getenv("QARAVUL_READ_KEY", "").strip()
@@ -67,6 +75,8 @@ def _q_view(local, records, details=False, data_path="."):
                        "installing":"O‘rnatilmoqda","stopping":"To‘xtamoqda"}.get(raw,"Tekshirilmagan")
             except Exception:
                 state += " (hosting API javob bermadi)"
+        if name==local and local_snapshot:
+            state={"running":"Online · jonli nazorat","starting":"Ishga tushmoqda","restarting":"Qayta ishga tushmoqda","stopped":"To‘xtagan"}.get(local_snapshot.get("state"),state)
         lines.append(name+": "+state)
     try:
         usage=shutil.disk_usage(data_path)
@@ -83,13 +93,21 @@ def _q_view(local, records, details=False, data_path="."):
     incidents=[x for x in incidents if isinstance(x,dict) and x.get("state") in
                {"detected","testing","repairing","deploying","blocked"}] if isinstance(incidents,list) else []
     hourly=snapshot.get("mode")=="scheduled_hourly"
-    lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "oxirgi tekshiruv mavjud emas"))
-    if snapshot:lines.append("Oxirgi tekshiruv: %d daqiqa oldin"%int((now-float(snapshot["checked_at"]))/60))
-    lines.append("Faol xatoliklar: "+(str(len(incidents)) if snapshot else "tekshirilmagan"))
+    if local_snapshot:
+        own=local_snapshot.get("incidents",[])
+        own=[x for x in own if isinstance(x,dict) and x.get("state") in {"detected","repairing","blocked"}] if isinstance(own,list) else []
+        incidents=[x for x in incidents if x.get("bot")!=local]+own
+        lines.append("Qaravul agenti: 24/7 · har 1 soniya")
+        lines.append("Oxirgi jonli tekshiruv: %d soniya oldin"%int(now-float(local_snapshot["checked_at"])))
+        lines.append("Avtomatik restart: "+str(local_snapshot.get("restart_count",0)))
+        lines.append("Arxivga yuborilishi kutilayotgan xabar: "+str(local_snapshot.get("pending_alerts",0)))
+        if hourly:lines.append("Ikkinchi bot va AI nazorati: soatlik qo‘shimcha tekshiruv.")
+    else:
+        lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "jonli tekshiruv mavjud emas"))
+        if snapshot:lines.append("Oxirgi tekshiruv: %d daqiqa oldin"%int((now-float(snapshot["checked_at"]))/60))
+        if hourly:lines.append("Jonli nazorat tasdiqlanmagan; soatlik tekshiruv mavjud.")
+    lines.append("Faol xatoliklar: "+(str(len(incidents)) if snapshot or local_snapshot else "tekshirilmagan"))
     lines.append("Oxirgi 24 soat ("+local+"): "+str(len(rows))+" xatolik guruhi")
-    if hourly:lines.append("Keyingi tekshiruv: soatlik; uzluksiz daemon emas.")
-    if not snapshot:
-        lines.append("Qaravulning yangilangan tekshiruv natijasi kutilmoqda.")
     if details:
         for item in incidents[:5]:
             lines.append("\n"+_q_text(item.get("bot",""))+" · "+_q_text(item.get("service",""))+
@@ -98,7 +116,10 @@ def _q_view(local, records, details=False, data_path="."):
             lines.append("\nQayd etilgan: "+_q_text(item.get("service",""))+
                          " · "+_q_text(item.get("reason",item.get("kind",item.get("code",""))))+
                          "\nTakror: "+_q_text(item.get("count",1)))
-        if not incidents and not rows:
+        for item in (local_snapshot.get("recent",[]) or [])[-3:]:
+            if isinstance(item,dict):
+                lines.append("\n✅ Tiklanish: "+_q_text(item.get("service",""))+" · "+_q_text(item.get("code","")))
+        if not incidents and not rows and not local_snapshot.get("recent"):
             lines.append("Yaqinda qayd etilgan xatolik yo‘q.")
     return "\n".join(lines), bool(incidents or rows)
 
@@ -660,4 +681,5 @@ class OfficeMixin:
             else:await self.show_screen(user,"waiting",text+"\n\n"+l("link"))
             return True
         return False
+
 
