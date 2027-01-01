@@ -21,6 +21,10 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(classify({"code":"FORWARD_RESTRICTED"}),"blocked_external")
         self.assertEqual(classify({"code":"NETWORK","service":"Download retry"}),"local_retry")
         self.assertEqual(classify({"code":"TypeError","service":"download"}),"queued")
+        self.monitor.release_started=10
+        self.monitor.release_check(now=200)
+        self.assertEqual(self.monitor.release["state"],"startup_check_failed")
+        self.assertTrue(any(r["service"]=="Release guard" for r in self.monitor.active.values()))
 
     def test_durable_queue_and_recovery(self):
         self.monitor.fail("download","TypeError","tiktok.com",stage="platform_download",error_code="TypeError")
@@ -31,13 +35,19 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(len(read(self.worker.path)["items"]),1)
         self.monitor.recover("download","tiktok.com","Keyingi sorov muvaffaqiyatli")
         self.worker.ingest()
-        self.assertEqual(row["state"],"recovered")
+        self.assertEqual(row["state"],"queued")
+        self.monitor.fail("download","NETWORK","tiktok.com")
+        self.worker.ingest()
+        self.monitor.recover("download","tiktok.com","Keyingi sorov muvaffaqiyatli")
+        self.worker.ingest()
+        self.assertEqual(row["state"],"queued")
+        self.assertTrue(any(x["state"]=="recovered" and x["code"]=="NETWORK" for x in self.worker.items.values()))
 
     def test_blocked_does_not_enter_ai_queue(self):
         self.monitor.fail("download","BOT_VERIFICATION_REQUIRED","tiktok.com",error_code="platform_auth")
         self.worker.ingest()
         self.assertEqual(next(iter(self.worker.items.values()))["state"],"blocked_external")
-        with patch.dict("os.environ",{"GROQ_API_KEY":"fake"}),patch("qaravul_repair.propose_with_groq") as ai:
+        with patch.dict("os.environ",{"GROQ_API_KEY":"fake"}),patch("qaravul_repair.propose_with_groq") as ai,patch("qaravul_repair.urllib.request.urlopen",side_effect=OSError):
             self.worker.ai_tick();ai.assert_not_called()
 
     def test_receipt_requires_verified_commit_poll_and_tests(self):
@@ -51,6 +61,7 @@ class RepairTests(unittest.TestCase):
             self.worker.apply_results({"state":"running","last_poll_at":15},106)
             self.assertEqual(row["state"],"deployed_verified")
         self.assertTrue(any("Haqiqiy media so‘rovi hali tekshirilmagan" in x["text"] for x in self.monitor.outbox))
+        self.assertFalse(self.monitor.active)
 
     def test_tiktok_real_retry_path_with_mock_network(self):
         try:import media

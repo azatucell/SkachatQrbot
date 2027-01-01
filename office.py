@@ -109,8 +109,29 @@ def _q_view(local, records, details=False, data_path="."):
                 lines.append("AI Auto Repair navbati: "+str(waiting))
                 provider=repair.get("provider_status","not_checked")
                 if provider=="connected":lines.append("AI tahlil: ulangan")
+                elif provider=="models_available":lines.append("AI modellari: mavjud · tahlil hali sinovdan o‘tmagan")
+                elif provider=="not_checked":lines.append("AI: tekshiruv kutilmoqda")
                 elif provider in ("HTTP_403","HTTP_401","no_local_ai_key","unavailable"):lines.append("Mahalliy AI: mavjud emas · ChatGPT tekshiruvi")
         except (OSError,ValueError,TypeError):pass
+        try:
+            health_path=live_path.parent/"qaravul-health.json"
+            health=json.loads(health_path.read_text()) if health_path.stat().st_size<32768 else {}
+            checks=health.get("checks",{})
+            age=int(now-float(health.get("checked_at",0)))
+            if 0<=age<=1100 and checks:
+                passed=sum(v=="ok" for v in checks.values())
+                failed=sum(v not in ("ok","deferred_busy") for v in checks.values())
+                pending=sum(v=="deferred_busy" for v in checks.values())
+                lines.append("Amaliy nazorat: %d/%d OK · %d xato · %d kutilmoqda"%(passed,len(checks),failed,pending))
+                if details:
+                    for k,v in checks.items():lines.append("  "+_q_text(k)+": "+_q_text(v))
+            else:lines.append("Amaliy nazorat: navbatda yoki eskirgan")
+        except (OSError,ValueError,TypeError):lines.append("Amaliy nazorat: navbatda")
+        release=local_snapshot.get("release",{})
+        lines.append("Versiya: "+({"healthy":"barqaror","waiting_for_poll":"sinovda","startup_check_failed":"tiklash tekshiruvi kerak"}.get(release.get("state"),"tekshirilmagan")))
+        if details:
+            for k,v in list(local_snapshot.get("service_results",{}).items())[-8:]:
+                if isinstance(v,dict):lines.append("So‘rov: "+_q_text(k)+" · OK "+str(v.get("ok",0))+" · xato "+str(v.get("error",0)))
         if hourly:lines.append("Ikkinchi bot va AI kod tekshiruvi: soatlik.")
     else:
         lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "jonli tekshiruv mavjud emas"))
@@ -122,6 +143,8 @@ def _q_view(local, records, details=False, data_path="."):
         for item in incidents[:5]:
             lines.append("\n"+_q_text(item.get("bot",""))+" · "+_q_text(item.get("service",""))+
                          "\nHolat: "+_q_text(item.get("state",""))+" · "+_q_text(item.get("code","")))
+            loc=item.get("location",{})
+            if loc:lines.append("Kod: "+_q_text(loc.get("file",""))+":"+_q_text(loc.get("line",""))+" "+_q_text(loc.get("function","")))
         for item in rows[:5]:
             lines.append("\nQayd etilgan: "+_q_text(item.get("service",""))+
                          " · "+_q_text(item.get("reason",item.get("kind",item.get("code",""))))+
@@ -691,6 +714,3 @@ class OfficeMixin:
             else:await self.show_screen(user,"waiting",text+"\n\n"+l("link"))
             return True
         return False
-
-
-

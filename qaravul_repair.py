@@ -19,7 +19,7 @@ from pathlib import Path
 MAX_ITEMS = 100
 MAX_BYTES = 256 * 1024
 FILES = {"main.py","media.py","office.py","bot_extras.py","auto_trailer.py",
-         "film_edit.py","smart_edit.py","instagram_comments.py","qaravul.py"}
+         "film_edit.py","smart_edit.py","instagram_comments.py","qaravul.py","qaravul_health.py","qaravul_repair.py"}
 EXTERNAL = ("PLATFORM_AUTH","PLATFORM_BLOCK","PLATFORM_RATE","BOT_VERIFICATION_REQUIRED",
             "LOGIN_REDIRECT","PO_TOKEN_REQUIRED","AUTHENTICATION","PRIVATE_FOLLOWERS_ONLY",
             "FORWARD_RESTRICTED","RESTRICTED_VIDEO","TELEGRAM_ACCESS","PROTECTED",
@@ -62,6 +62,7 @@ def write(path,obj):
 
 def classify(row):
     value=" ".join(str(row.get(k,"")) for k in ("code","error_code","stage","evidence")).upper()
+    if row.get("service")=="Release guard":return "queued"
     if any(x in value for x in EXTERNAL) or str(row.get("error_code","")).lower()=="unavailable":return "blocked_external"
     if any(x in value for x in INFRA):return "local_watch"
     if row.get("service")=="Download retry":return "local_retry"
@@ -114,13 +115,14 @@ class RepairQueue:
         self.last_serialized=""
         self.provider_status=old.get("provider_status","not_checked")
         self.provider_retry_at=int(old.get("provider_retry_at",0) or 0)
+        self.provider_probe_at=int(old.get("provider_probe_at",0) or 0)
         self.ai_calls=[int(x) for x in old.get("ai_calls",[]) if isinstance(x,int) and time.time()-x<3600]
         self.last_result_commit_check=0
         self.last_commit=self.commit
 
     def _save(self):
         data={"version":1,"bot":self.monitor.name,"commit":self.commit,"provider_status":self.provider_status,
-              "provider_retry_at":self.provider_retry_at,"ai_calls":self.ai_calls,"items":list(self.items.values())}
+              "provider_retry_at":self.provider_retry_at,"provider_probe_at":self.provider_probe_at,"ai_calls":self.ai_calls,"items":list(self.items.values())}
         serialized=json.dumps(data,ensure_ascii=False,separators=(",",":"))
         if serialized!=self.last_serialized:
             try:write(self.path,data);self.last_serialized=serialized
@@ -149,6 +151,7 @@ class RepairQueue:
                               "bot":self.monitor.name,"service":safe(row.get("service")),"code":safe(row.get("code")),
                               "stage":safe(row.get("stage")),"error_code":safe(row.get("error_code")),
                               "platform":platform,"scope":host,"first_seen":row.get("first_seen",now),
+                              "location":row.get("location",{}),
                               "commit":self.commit,"state":state,"count":row.get("count",1)}
                     # Preserve exact trusted supervisor-generated incident key for matching only.
                     existing["incident_key"]=str(row.get("id",""))[:240]
@@ -183,7 +186,7 @@ class RepairQueue:
                 continue
             if status!="deployed_verified":continue
             sha=str(item.get("commit",""));tests=item.get("tests",0)
-            if not SHA.fullmatch(sha) or not isinstance(tests,int) or tests<1 or (self.monitor.name=="SkachatQr" and tests>5):continue
+            if sha==row.get("commit") or not SHA.fullmatch(sha) or type(tests) is not int or tests<1 or (self.monitor.name=="SkachatQr" and tests>5):continue
             if now-self.last_result_commit_check>=5:
                 self.last_commit=current_commit(self.root)
                 self.last_result_commit_check=now
@@ -193,6 +196,12 @@ class RepairQueue:
             except (TypeError,ValueError):continue
             if not deployed_at or snap["last_poll_at"]<deployed_at:continue
             row.update(state="deployed_verified",repair_commit=sha,tests=tests)
+            with self.monitor.lock:
+                active=self.monitor.active.get(row.get("incident_key"))
+                if active and active.get("first_seen")==row.get("first_seen"):
+                    self.monitor.active.pop(row["incident_key"],None)
+                    active.update(state="resolved",resolved_at=now,evidence="Verified repair commit "+sha[:8])
+                    self.monitor.recent.append(active)
             functional=item.get("functional_verified") is True
             self.monitor._notify("🛡 QARAVUL AI AUTO REPAIR\n✅ Kod tuzatildi va yangi versiya ishlayapti\nBot: "+self.monitor.name+
                  "\nXato: "+row["code"]+"\nTestlar: "+str(tests)+"\nCommit: "+sha[:8]+
@@ -210,8 +219,29 @@ class RepairQueue:
             self.ai_calls=[x for x in self.ai_calls if now-x<3600]
             if len(self.ai_calls)>=3:return
             candidate=next((dict(r) for r in self.items.values() if r["state"] in ("queued","transient_review") and not r.get("ai_diagnosis")),None)
-            if not candidate:return
-            self.ai_calls.append(now);self._save()
+            if not candidate:
+                if now-self.provider_probe_at<3600:return
+                self.provider_probe_at=now;self._save()
+            else:
+                self.ai_calls.append(now);self._save()
+        if not candidate:
+            # Read-only key/model availability, without a paid inference request.
+            try:
+                req=urllib.request.Request("https://api.groq.com/openai/v1/models",
+                                          headers={"Authorization":"Bearer "+key})
+                with urllib.request.urlopen(req,timeout=8) as response:
+                    result=json.load(response)
+                status="models_available" if result.get("data") else "unavailable"
+            except urllib.error.HTTPError as exc:
+                status="HTTP_"+str(exc.code)
+            except Exception:
+                status="unavailable"
+            with self.lock:
+                if self.provider_status!="connected" or status!="models_available":
+                    self.provider_status=status
+                if status!="models_available":self.provider_retry_at=now+3600
+                self._save()
+            return
         try:
             result=propose_with_groq(candidate,key,os.getenv("GROQ_MODEL",""))
         except urllib.error.HTTPError as exc:

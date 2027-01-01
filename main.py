@@ -1060,7 +1060,7 @@ class Bot(OfficeMixin):
         stage = getattr(exc, "stage", "") or ""
         reason = getattr(exc, "reason", "") or code.upper()
         from qaravul import label as q_label
-        q_fail(service,q_label(reason,q_label(code)),q_label(request,""),stage=q_label(stage,""),error_code=q_label(code,""))
+        q_fail(service,q_label(reason,q_label(code)),q_label(request,""),stage=q_label(stage,""),error_code=q_label(code,""),exc=exc)
         public_ref = getattr(exc, "public_ref", "") or ""
         key = f"{user}:{service}:{code}:{stage}:{reason}:{public_ref}"
         previous = self.errors.get(key) or {}
@@ -1467,6 +1467,3 @@ if __name__ == "__main__":
         # Never print arbitrary exception details: URLs and secrets can appear in them.
         LOG.error("Startup failed: %s. Check required env vars, token and network.", type(exc).__name__)
         sys.exit(1)
-
-
-

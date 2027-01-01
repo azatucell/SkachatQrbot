@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 from collections import deque
 from pathlib import Path
@@ -32,18 +33,42 @@ def label(value, fallback="Unknown"):
     return value if ALLOWED_LABEL.fullmatch(value) and not re.search(r"https?://|\d{6,}:[A-Za-z0-9_-]{8,}|@|[A-Za-z0-9_-]{40,}", value) else fallback
 
 
-def event(kind, service, code="", scope="", evidence="", stage="", error_code=""):
+SOURCE_FILES = {"main.py","media.py","office.py","bot_extras.py","auto_trailer.py","film_edit.py",
+                "smart_edit.py","instagram_comments.py","qaravul.py","qaravul_health.py","qaravul_repair.py"}
+
+def source_location(exc):
+    # File/function/line only. Do not include exception strings or source text.
+    if not isinstance(exc, BaseException):
+        return {}
+    try:
+        for item in reversed(traceback.extract_tb(exc.__traceback__)):
+            filename = Path(item.filename).name
+            if filename in SOURCE_FILES:
+                return {"file":filename,"function":label(item.name,""),"line":item.lineno}
+    except Exception:
+        pass
+    return {}
+
+def clean_location(value):
+    if not isinstance(value,dict) or value.get("file") not in SOURCE_FILES:
+        return {}
+    line=value.get("line")
+    if not isinstance(line,int) or not 1<=line<=100000:
+        return {}
+    return {"file":value["file"],"function":label(value.get("function"),""),"line":line}
+
+def event(kind, service, code="", scope="", evidence="", stage="", error_code="", location=None):
     if os.getenv(CHILD) != "1":
         return
     payload = {"kind": kind, "service": label(service), "code": label(code, ""),
                "scope": label(scope, ""), "evidence": label(evidence, ""),
-               "stage": label(stage, ""), "error_code": label(error_code, "")}
+               "stage": label(stage, ""), "error_code": label(error_code, ""), "location":clean_location(location)}
     with LOCK:
         print(PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
 
 
-def fail(service, code, scope="", evidence="", stage="", error_code=""):
-    event("fail", service, code, scope, evidence,stage,error_code)
+def fail(service, code, scope="", evidence="", stage="", error_code="", exc=None):
+    event("fail", service, code, scope, evidence,stage,error_code,source_location(exc or sys.exc_info()[1]))
 
 
 def recovered(service, scope="", evidence="Verified operation succeeded"):
@@ -88,6 +113,10 @@ class Monitor:
         self.restart_count = int(old.get("restart_count", 0))
         self.state = "starting"
         self.resources = {}
+        self.service_results = old.get("service_results",{}) if isinstance(old.get("service_results"),dict) else {}
+        self.release = {"commit":"","state":"waiting_for_poll","last_good_commit":old.get("release",{}).get("last_good_commit","") if isinstance(old.get("release"),dict) else ""}
+        self.release_started = int(time.time())
+        self.release_healthy_since = 0
         self.delivery_status = "pending" if self.outbox else "idle"
 
     def _notify(self, text, key):
@@ -100,15 +129,17 @@ class Monitor:
             else:
                 self.delivery_status = "outbox_full"
 
-    def fail(self, service, code, scope="", evidence="", now=None, stage="", error_code=""):
+    def fail(self, service, code, scope="", evidence="", now=None, stage="", error_code="", location=None):
         now = int(time.time() if now is None else now)
         service, code, scope = label(service), label(code), label(scope, "")
         evidence = label(evidence, "")
         key = service + "|" + scope + "|" + code
         with self.lock:
+            self.record_service(service,scope,"error",now,code)
             row = self.active.get(key)
             if row:
                 row.update(count=row["count"]+1, last_seen=now)
+                if clean_location(location):row["location"]=clean_location(location)
                 return
             if len(self.active) >= 100:
                 # Do not allow user-generated failure groups to consume RAM.
@@ -116,16 +147,32 @@ class Monitor:
             state = "repairing" if evidence else "detected"
             row = {"id": key, "bot": self.name, "service": service, "code": code,
                    "scope": scope, "state": state, "first_seen": now, "last_seen": now,
-                   "count": 1, "evidence": evidence, "stage":label(stage,""), "error_code":label(error_code,"")}
+                   "count": 1, "evidence": evidence, "stage":label(stage,""), "error_code":label(error_code,""),"location":clean_location(location)}
             self.active[key] = row
             text = f"🛡 QARAVUL 24/7\n⚠️ XATOLIK ANIQLANDI\nBot: {self.name}\nXizmat: {service}\nXato: {code}"
             if scope:
                 text += f"\nJarayon: {scope}"
+            if row["location"]:
+                loc=row["location"]
+                text += f"\nKod: {loc['file']}:{loc['line']} · {loc['function']}"
             if evidence:
                 text += f"\nHolat: {evidence}"
             else:
                 text += "\nHolat: Tekshirish talab qilinadi"
             self._notify(text, "error|" + key + "|" + str(now))
+
+    def record_service(self,service,scope,status,now,code=""):
+        # Aggregate actual observed outcomes; no job IDs or raw URLs.
+        if service in {"Bot process","Telegram polling","Polling delay","Startup","Disk","RAM","Release guard","Self-test","Download retry"}:
+            return
+        platform=scope if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,10}",scope or "") else ""
+        key=service+(" · "+platform if platform else "")
+        if key not in self.service_results and len(self.service_results)>=64:
+            return
+        row=self.service_results.setdefault(key,{"ok":0,"error":0})
+        row[status]=int(row.get(status,0))+1
+        row.update(last_status=status,last_at=now)
+        if status=="error":row["last_error"]=code
 
     def recover(self, service, scope="", evidence="Verified operation succeeded", now=None):
         now = int(time.time() if now is None else now)
@@ -134,6 +181,11 @@ class Monitor:
             for key, row in list(self.active.items()):
                 if row["service"] != service or row.get("scope", "") != scope:
                     continue
+                if evidence.startswith("Keyingi"):
+                    # Subsequent independent requests do not prove a code repair.
+                    from qaravul_repair import classify
+                    if classify(row) not in {"transient_review","local_retry","local_watch"}:
+                        continue
                 self.active.pop(key, None)
                 row.update(state="resolved", resolved_at=now, evidence=evidence)
                 self.recent.append(row)
@@ -149,15 +201,29 @@ class Monitor:
         if kind == "pulse":
             self.last_pulse = int(time.time())
             self.state = "running"
+            if not self.release_healthy_since:self.release_healthy_since=self.last_pulse
+            if self.last_pulse-self.release_healthy_since>=120 and self.release.get("commit"):
+                self.release.update(state="healthy",last_good_commit=self.release["commit"])
+                self.recover("Release guard",evidence="Yangi versiya polling barqarorligi tasdiqlandi")
             self.recover("Telegram polling", evidence="Telegram getUpdates muvaffaqiyatli")
             self.recover("Bot process", evidence="Bot qayta ishga tushdi va polling ishladi")
             self.recover("Startup", evidence="Bot ishga tushdi va polling ishladi")
             self.recover("Polling delay", evidence="Telegram polling qayta javob berdi")
         elif kind == "fail":
             self.fail(payload.get("service"), payload.get("code"), payload.get("scope"), payload.get("evidence"),
-                      stage=payload.get("stage",""), error_code=payload.get("error_code",""))
+                      stage=payload.get("stage",""), error_code=payload.get("error_code",""), location=payload.get("location"))
         elif kind == "recover":
+            with self.lock:
+                self.record_service(label(payload.get("service")),label(payload.get("scope"),""),"ok",int(time.time()))
             self.recover(payload.get("service"), payload.get("scope"), payload.get("evidence"))
+
+    def release_check(self, now=None):
+        now=int(time.time() if now is None else now)
+        if self.release.get("state")=="healthy" or self.last_pulse:
+            return
+        if now-self.release_started>=180 and self.release.get("state")!="startup_check_failed":
+            self.release["state"]="startup_check_failed"
+            self.fail("Release guard","NO_INITIAL_POLL",stage="release_start",evidence="Tashqi kod tekshiruvi kerak")
 
     def resource_check(self):
         try:
@@ -187,7 +253,7 @@ class Monitor:
                     "restart_count": self.restart_count, "resources": dict(self.resources),
                     "incidents": list(self.active.values()), "recent": list(self.recent),
                     "outbox": list(self.outbox), "pending_alerts": len(self.outbox),
-                    "delivery_status": self.delivery_status}
+                    "delivery_status": self.delivery_status,"service_results":dict(self.service_results),"release":dict(self.release)}
 
     def save(self):
         with self.lock:
@@ -295,6 +361,9 @@ def supervise(script, name):
     # Model calls are in a separate worker and never block heartbeat/alerts.
     from qaravul_repair import RepairQueue
     repair = RepairQueue(monitor,script)
+    monitor.release["commit"]=repair.commit
+    from qaravul_health import loop as health_loop
+    threading.Thread(target=health_loop,args=(monitor,script,stop),daemon=True).start()
     threading.Thread(target=repair.loop,args=(stop,),daemon=True).start()
     proc = None
     next_start = 0.
@@ -347,6 +416,9 @@ def supervise(script, name):
                 monitor.state = "restarting"
                 monitor.pid = 0
                 monitor.last_pulse = 0
+                monitor.release_healthy_since=0
+                monitor.release_started=int(time.time()) if monitor.release.get("state")=="healthy" else monitor.release_started
+                if monitor.release.get("state")=="healthy":monitor.release["state"]="waiting_for_poll"
                 quick = now-born < 120
                 rapid = rapid+1 if quick else 0
                 delay = min(60, max(2, 2**min(rapid,6)))
@@ -358,6 +430,7 @@ def supervise(script, name):
                 # Slow legitimate handlers are possible; do not kill living jobs.
                 monitor.fail("Polling delay","POLLING_DELAY")
             if now-last_resource>=1:
+                monitor.release_check()
                 monitor.resource_check()
                 last_resource=now
             try:repair.ingest()
@@ -378,4 +451,3 @@ def supervise(script, name):
         monitor.save()
         stop.set()
     return 0
-
