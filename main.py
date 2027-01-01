@@ -1,6 +1,15 @@
 """SkachatQr: low-RAM Telegram media bot, using the official cloud Bot API."""
 from __future__ import annotations
 
+# Qaravul is the long-lived parent. Imports and original bot workflow stay in the child.
+if __name__ == "__main__":
+    import os as _q_os
+    if _q_os.environ.get("QARAVUL_CHILD") != "1":
+        from qaravul import supervise
+        raise SystemExit(supervise(__file__, "SkachatQr"))
+
+from qaravul import fail as q_fail, recovered as q_recovered, pulse as q_pulse
+
 import asyncio
 import json
 import logging
@@ -1050,6 +1059,11 @@ class Bot(OfficeMixin):
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
         stage = getattr(exc, "stage", "") or ""
         reason = getattr(exc, "reason", "") or code.upper()
+        # Expected access/permission denials already use the original archive
+        # diagnostic pathway and must not trigger attempts to bypass protection.
+        if code not in {"protected","telegram_access","platform_auth","invalid_url","unsupported"}:
+            from qaravul import label as q_label
+            q_fail(service,q_label(reason,q_label(code)),q_label(request,""))
         public_ref = getattr(exc, "public_ref", "") or ""
         key = f"{user}:{service}:{code}:{stage}:{reason}:{public_ref}"
         previous = self.errors.get(key) or {}
@@ -1109,6 +1123,8 @@ class Bot(OfficeMixin):
                 finally:
                     PROGRESS.reset(token)
             self.track_success(user,service,request)
+            from qaravul import label as q_label
+            q_recovered(service,q_label(request,""),"Keyingi shu xizmat sorovi muvaffaqiyatli")
             await progress.update("complete",100,force=True)
             await asyncio.sleep(0.3)
             await progress.close()
@@ -1371,10 +1387,12 @@ class Bot(OfficeMixin):
                 try:
                     updates = await self.api("getUpdates", {"offset": offset, "timeout": 25,
                                                             "allowed_updates": ["message", "callback_query", "channel_post"]})
+                    q_pulse()
                     for update in updates:
                         offset = int(update["update_id"]) + 1
                         try:
                             await self.handle(update)
+                            q_recovered("handler",evidence="Keyingi Telegram yangilanishi muvaffaqiyatli")
                         except Exception as exc:
                             LOG.warning("Update failed: %s", type(exc).__name__)
                             try:
@@ -1387,9 +1405,11 @@ class Bot(OfficeMixin):
                             except Exception:
                                 LOG.warning("Handler diagnostic unavailable")
                 except TelegramError as exc:
+                    q_fail("Telegram polling",f"HTTP {exc.code}",evidence="Telegram qayta ulanish")
                     LOG.warning("Polling Telegram API status %d (409 means another bot instance)", exc.code)
                     await asyncio.sleep(10 if exc.code == 409 else 3)
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                    q_fail("Telegram polling",type(exc).__name__,evidence="3 soniyadan keyin qayta ulanish")
                     LOG.warning("Polling retry: %s", type(exc).__name__)
                     await asyncio.sleep(3)
                 self.purge_cache()
@@ -1450,4 +1470,5 @@ if __name__ == "__main__":
         # Never print arbitrary exception details: URLs and secrets can appear in them.
         LOG.error("Startup failed: %s. Check required env vars, token and network.", type(exc).__name__)
         sys.exit(1)
+
 
