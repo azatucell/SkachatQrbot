@@ -649,6 +649,10 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
     node = node_runtime()
     last_error = None
     network_retries = 0
+    from qaravul import fail as q_fail, recovered as q_recovered
+    from uuid import uuid4
+    retry_scope=host+":"+uuid4().hex[:8]
+    retry_started=False
     for index, quality in enumerate(heights):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 1:
@@ -696,6 +700,7 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
                 raise MediaError("Media topilmadi: fayl hajmi, davomiyligi yoki sifat limiti oshgan bo‘lishi mumkin.", "size")
             result = checked_file(candidates[0], max_bytes)
             await report_progress("download", 100)
+            if retry_started:q_recovered("Download retry",retry_scope,"Shu media fayli muvaffaqiyatli yuklandi")
             return result
         except MediaError as exc:
             exc.public_ref = public_instagram_ref(url) or public_youtube_ref(url)
@@ -705,6 +710,9 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             # public response. Authentication and explicit access blocks are not retried.
             if (exc.code == "network" or (exc.code == "empty_response" and exc.reason != "INSTAGRAM_NO_PUBLIC_METADATA") or (public_youtube_ref(url) and exc.code=="extractor" and exc.reason in {"EXTRACTOR","YOUTUBE_PLAYER_RESPONSE","HTTP_400"})) and network_retries == 0 and deadline - asyncio.get_running_loop().time() > 25:
                 network_retries += 1
+                retry_started=True
+                q_fail("Download retry",exc.reason or exc.code,retry_scope,
+                       "Avtomatik tarmoq qayta urinishi",stage=exc.stage,error_code=exc.code)
                 heights.insert(index + 1, quality)
                 LOG.info("Retrying once after transient %s", exc.code)
                 await asyncio.sleep(2)
@@ -712,6 +720,9 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
             # Reduce quality only for size/format failures.
             if exc.code not in {"size", "format"} or index == len(heights) - 1:
                 raise
+            retry_started=True
+            q_fail("Download retry",exc.reason or exc.code,retry_scope,
+                   "Avtomatik xavfsiz format tanlash",stage=exc.stage,error_code=exc.code)
             LOG.info("Retrying media at lower quality after %s", exc.code)
     if last_error:
         raise last_error
@@ -756,4 +767,5 @@ async def convert_media(source: Path, work: Path, kind: str, max_bytes: int, tim
     await probe_media(result)
     await report_progress("convert", 100)
     return result
+
 
