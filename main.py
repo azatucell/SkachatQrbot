@@ -1059,11 +1059,8 @@ class Bot(OfficeMixin):
         code = exc.code if isinstance(exc, MediaError) else (f"telegram_{exc.code}" if isinstance(exc, TelegramError) else type(exc).__name__)
         stage = getattr(exc, "stage", "") or ""
         reason = getattr(exc, "reason", "") or code.upper()
-        # Expected access/permission denials already use the original archive
-        # diagnostic pathway and must not trigger attempts to bypass protection.
-        if code not in {"protected","telegram_access","platform_auth","invalid_url","unsupported"}:
-            from qaravul import label as q_label
-            q_fail(service,q_label(reason,q_label(code)),q_label(request,""))
+        from qaravul import label as q_label
+        q_fail(service,q_label(reason,q_label(code)),q_label(request,""),stage=q_label(stage,""),error_code=q_label(code,""))
         public_ref = getattr(exc, "public_ref", "") or ""
         key = f"{user}:{service}:{code}:{stage}:{reason}:{public_ref}"
         previous = self.errors.get(key) or {}
@@ -1470,5 +1467,6 @@ if __name__ == "__main__":
         # Never print arbitrary exception details: URLs and secrets can appear in them.
         LOG.error("Startup failed: %s. Check required env vars, token and network.", type(exc).__name__)
         sys.exit(1)
+
 
 
