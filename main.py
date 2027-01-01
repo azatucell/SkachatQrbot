@@ -29,6 +29,7 @@ from media import (
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
 from office import OfficeMixin
+from trading import TradingService
 from public_ui import public_text
 
 ROOT = Path(__file__).resolve().parent
@@ -242,6 +243,7 @@ class Bot(OfficeMixin):
             if child.is_file() and not child.is_symlink():
                 child.unlink(missing_ok=True)
         self.init_office(read_json, atomic_json, BUTTONS, UI, ARCHIVE_REQUEST_ID)
+        self.trading = TradingService(self)
 
     async def api(self, method: str, payload: dict | aiohttp.FormData | None = None,
                   *, timeout: int = 45) -> Any:
@@ -1415,7 +1417,11 @@ async def main() -> None:
     # Limit connections and avoid a second Telegram service on the host.
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=5, limit_per_host=4)) as session:
         bot = Bot(session)
-        await bot.poll()
+        await bot.trading.start()
+        try:
+            await bot.poll()
+        finally:
+            await bot.trading.stop()
 
 
 if __name__ == "__main__":

@@ -418,7 +418,11 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
 
             await press("📈 Trading")
             self.assertEqual(bot.office_screens[9],"trading")
-            self.assertEqual(bot.office_keyboard(9,"trading")["keyboard"],[[{"text":bot.t(9,"menu")}]])
+            self.assertEqual(bot.office_keyboard(9,"trading")["keyboard"][0],[{"text":"📡 Signal tahlili"},{"text":"📊 Tarixiy sinov"}])
+            await press("📡 Signal tahlili")
+            self.assertEqual(bot.office_screens[9],"trading_symbols")
+            await press("🥇 XAU/USD")
+            self.assertEqual(bot.office_screens[9],"trading_symbols")
             await press(bot.t(9,"menu"))
             bot.languages["8"]="uz"
             self.assertEqual(bot.office_keyboard(8,"main")["keyboard"],[[{"text":"📥 Save"}]])

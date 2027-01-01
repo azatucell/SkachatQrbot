@@ -216,7 +216,7 @@ for labels in LABELS.values():
 MENU_KEYS=(*MENU_KEYS,"trading")
 RETIRED_LABELS={v[k] for v in LABELS.values() for k in ("extra","help","services","new","remove")} | {k for k,v in LEGACY_MAIN.items() if v in {"extra","help","services","new","remove"}} | {"🏦 Bank tahlili (AI)","🏦 Bank analizi (AI)","🏦 Анализ банка (AI)","🕵️ Privacy Studio","💬 Caption Studio","🎨 Sticker Studio","🧩 Photo Puzzle","🎞 GIF Maker","📝 Adminga shikoyat","📝 Adminǵa shaǵım","📝 Жалоба администратору"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","trading","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance","qaravul"}
+ADMIN_SCREENS = {"admin","trading","trading_symbols","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance","qaravul"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -428,6 +428,8 @@ class OfficeMixin:
             screen="main"
         if screen=="main":
             rows=[[l("save"),l("trading"),l("admin")]] if self.is_admin(user) else [[l("save")]]
+        elif screen in {"trading","trading_symbols"}:
+            return self.trading.keyboard(screen)
         elif screen=="save":
             rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="result":
@@ -477,7 +479,7 @@ class OfficeMixin:
         if self.is_admin(user) and screen not in {"broadcast_input","broadcast_preview"}:self.broadcast_pending=None
         l=lambda k:self.office_label(user,k)
         if text is None:
-            text={"main":l("intro"),"save":l("save_intro"),"trading":l("trading"),"result":l("pick"),
+            text={"main":l("intro"),"save":l("save_intro"),"trading":"📈 AZATBEY SIGNAL LAB\n\n"+self.trading.status_text(),"result":l("pick"),
                   "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"waiting":l("link"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
                   "broadcast_input":l("broadcast_prompt"),"maintenance":l("maintenance_stopped") if self.office_settings.get("maintenance") else l("maintenance_running"),
@@ -595,7 +597,7 @@ class OfficeMixin:
             if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
             else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
             return True
-        if screen=="trading" and not (message.get("text") and (command in {"/start","/menu"} or text==self.t(user,"menu"))):
+        if screen in {"trading","trading_symbols"} and await self.trading.handle(user,screen,message,text,command):
             return True
         if not message.get("text"):return False
         if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
