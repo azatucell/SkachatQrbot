@@ -1095,7 +1095,7 @@ class Bot(OfficeMixin):
         try:
             await progress.open(queued=self.slot.locked())
             async with self.slot:
-                if self.archive and self.bot_id and not service.startswith("studio_"):
+                if self.archive and self.bot_id:
                     self.archive_ready = await self.check_archive(self.bot_id)
                 await progress.update("working", 0, force=True)
                 token = PROGRESS.set(progress.update)
@@ -1117,15 +1117,13 @@ class Bot(OfficeMixin):
                 else:
                     await self.show_screen(user,"waiting",self.office_label(user,"shazam_upload"))
                     self.pending_shazam_upload.add(user)
-            elif service.startswith("studio_"):
-                await self.show_screen(user,"extra")
             elif self.last.get(user) and self.last[user].kind in {"video","audio"}:
                 await self.show_screen(user,"result")
             else:
                 await self.show_screen(user,"main",self.t(user,"menu"))
         except asyncio.CancelledError:
             await progress.close()
-            await self.show_screen(user,"extra" if service.startswith("studio_") else "main",self.t(user,"cancel"))
+            await self.show_screen(user,"main",self.t(user,"cancel"))
         except Exception as exc:
             if not getattr(exc, "stage", ""):
                 try:
@@ -1146,9 +1144,7 @@ class Bot(OfficeMixin):
             elif service=="shazam_lookup":apology+="\n\n"+self.office_label(user,"shazam_lookup_error")
             elif code=="telegram_access":apology+="\n\n"+self.office_label(user,"telegram_session_help")
             elif code=="extractor":apology+="\n\n"+self.office_label(user,"extractor_help")
-            if service.startswith("studio_") and code in {"invalid_media","size","no_video"}:
-                apology=self.studio_text(user,"invalid")
-            await self.show_screen(user,"extra" if service.startswith("studio_") else "main",apology)
+            await self.show_screen(user,"main",apology)
         finally:
             await progress.close()
 
@@ -1233,8 +1229,6 @@ class Bot(OfficeMixin):
             if chat and (chat.get("type") != "private" or chat.get("id") != user):
                 return
             await self.select_song(user,data)
-        elif data.startswith("puzzle:"):
-            await self.puzzle_callback(user,callback,data)
         elif data.startswith("cancel:"):
             # Old or other-chat progress buttons must never cancel a new job.
             task=self.active_downloads.get(user)
@@ -1397,9 +1391,8 @@ class Bot(OfficeMixin):
                     LOG.warning("Polling retry: %s", type(exc).__name__)
                     await asyncio.sleep(3)
                 self.purge_cache()
-                self.studio_prune()
         finally:
-            tasks = list(self.active_downloads.values()) + list(self.support_tasks.values()) + list(self.bank_tasks.values())
+            tasks = list(self.active_downloads.values())
             for task in tasks:
                 task.cancel()
             if self.broadcast_task and not self.broadcast_task.done():

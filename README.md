@@ -79,18 +79,9 @@ Instagramda muvaffaqiyatli yetkazilgan bitta post faqat o‘sha foydalanuvchiga 
 
 ## Admin ofis va yangi menyu
 
-/start ekranida Save | Qo‘shimcha xizmatlar | Yordam, keyingi qatorda faqat ADMIN_ID uchun Admin panel bor. Til faqat birinchi kirishda tanlanadi. Save ichida barcha media xizmatlari matnli ro‘yxati; tugmalar faqat media tayyor bo‘lgandan keyin chiqadi; qo‘shimcha xizmatlar administrator yangi xizmat qo‘shmaguncha bo‘sh. Admin panelida majburiy obuna, ismli eng faol 3 foydalanuvchi statistikasi, xizmat qo‘shish, tasdiqlanadigan umumiy xabar tarqatish va 404 texnik xizmat rejimi mavjud. Arxiv faqat kanalning o‘zida /kanal orqali boshqariladi; mavjud arxiv o‘zgarmaydi. Obuna tanlanmaguncha o‘chirilgan; admin bot ham administrator bo‘lgan alohida kanalni tanlaganda yoqiladi. Arxiv kanalidan obuna uchun foydalanilmaydi. Xizmatlar mavjud save/audio/note/recognize amallariga nom biriktirishi yoki HTTPS havolasini ko‘rsatishi mumkin; tasodifiy kod bajarilmaydi. Statistika yangilanishdan keyingi muvaffaqiyatli xizmat va platforma hisoblarini saqlaydi, eski ma’lum foydalanuvchilarni hisobga oladi. Faqat sozlamalar, hisoblar va Telegram file_id/xabar ID serverda saqlanadi. Yordam xabari administratorga uzatiladi, alohida matn keshiga yozilmaydi. Progress faqat mahalliy tilda yuklanish va foizni ko‘rsatadi; 100% fayl yetkazilgach, xabar o‘chadi. Telegram native arxiv nusxasida 50% birinchi bosqich tugaganini bildiradi (baytlar foizi API orqali kelmaydi).
+Bosh menyu: oddiy foydalanuvchiga faqat Save; administratorga bir qatorda Save | Trading | Admin panel. Trading bo‘sh sahifa va qaytish tugmasidan iborat, broker yoki savdo funksiyasi ulanmagan. Save ichidagi yuklash, audio, dumaloq video, Shazam va shaxsiy MP3 qayta olish xizmatlari saqlanadi. Admin panel: majburiy obuna, statistika, xabar tarqatish, texnik xizmat va Qaravul 24/7. Arxiv oldingi /kanal va ADMIN_ID orqali boshqariladi. Qo‘shimcha xizmatlar, bank tahlili, kreativ studiyalar va AI yordam olib tashlangan.
 
 ## Barqarorlik
 Arxiv uchun Telegram kanal tanlashda minimal post huquqi so‘raladi. Muqobil kanal ID yoki ruxsatli forward post orqali tekshirish mumkin. Ochiq, himoyalangan yoki admin huquqi yetishmagan kanal bo‘yicha aniq admin diagnostikasi beriladi. Arxiv ulanganida oxirgi 10 ta yuborilmagan xatolik guruhi yetkazishga uriniladi. Eski progress tugmalari keyingi ishni bekor qilmaydi. Menyu xabar IDlari restartdan keyin ham saqlanadi, yangi menyu yoki progress xabari muvaffaqiyatli yuborilgach eski menyu va tanlov yozuvi tozalanadi. Faqat foydalanuvchi bevosita yuborgan va sarlavha/ijrochisi aniqlangan MP3 fayllarning Telegram identifikatorlari shaxsiy indeksga yoziladi. Shazam natijasi aynan mos kelsa, o‘sha foydalanuvchiga o‘z fayli qayta yuboriladi; tashqi audio yuklanmaydi.
 
 
-## Kreativ studiyalar — Qo‘shimcha xizmatlar
-
-- Privacy Studio: 3×3 kataklarni tanlab rasmni xiralashtirish yoki `mask 2 5` bilan qora rangda yopish. Maxfiy rasm arxivga yuborilmaydi; mask uchun metadata ko‘chirilmaydi.
-- Caption Studio: 60 soniyagacha videoga yozuv yoki `0-3 | Salom` shaklida qo‘lda vaqtlangan subtitrlar (8 qatordan oshmasin).
-- Sticker Studio: rasmni statik WebP, videoning dastlabki 3 soniyasini ovozsiz WebM stikerga aylantirish.
-- Photo Puzzle: o‘z rasmi bilan 3×3 siljitma pazl; seans 15 daqiqa, 32 faol pazlgacha, qayta ishga tushganda tozalanadi.
-- GIF Maker: video boshlanish vaqti va 1–10 soniya davomiylik bo‘yicha animatsiya yaratadi.
-
-Hamma ish foydalanuvchi yuborgan ruxsatli fayllar bilan amalga oshiriladi. Kirish 20 MB gacha; rasm 12 MP gacha. Bir og‘ir ish navbati, FFmpeg 1 oqim, vaqtinchalik fayllar avtomatik tozalanadi. Qo‘shimcha pullik API yo‘q.

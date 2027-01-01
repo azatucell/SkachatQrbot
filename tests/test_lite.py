@@ -383,7 +383,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             for payload in registrations:
                 self.assertEqual([c["command"] for c in payload["commands"]],["start"])
 
-    async def test_first_language_locked_and_save_empty_extra(self):
+    async def test_save_trading_admin_single_row(self):
         from office import LANG_CHOICES
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
@@ -403,7 +403,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle_callback({"id":"x","from":{"id":9},"data":"lang:ru"})
             self.assertEqual(Bot(None).language(9),"uz")
             self.assertEqual([[b["text"] for b in row] for row in bot.office_keyboard(9,"main")["keyboard"]],
-              [["📥 Save","🧩 Qo‘shimcha xizmatlar","💬 Yordam"],["⚙️ Admin panel"]])
+              [["📥 Save","📈 Trading","⚙️ Admin panel"]])
             await press("Save")
             self.assertEqual(bot.office_screens[9],"save")
             keys=[b["text"] for row in bot.office_keyboard(9,"save")["keyboard"] for b in row]
@@ -415,11 +415,19 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             result_keys=[b["text"] for row in bot.office_keyboard(9,"result")["keyboard"] for b in row]
             for service in ("🎵 Qo‘shiqni tanish","🎥 Dumaloq video","🎧 Audio ajratish"):
                 self.assertIn(service,result_keys)
-            await press("Qo‘shimcha xizmatlar")
-            self.assertEqual(bot.office_screens[9],"extra")
-            from studios import STUDIO_BUTTONS
-            extra_keys=[b["text"] for row in bot.office_keyboard(9,"extra")["keyboard"] for b in row]
-            self.assertEqual(extra_keys,[bot.bank_label(9,"bank"),*STUDIO_BUTTONS.values(),bot.t(9,"menu")])
+
+            await press("📈 Trading")
+            self.assertEqual(bot.office_screens[9],"trading")
+            self.assertEqual(bot.office_keyboard(9,"trading")["keyboard"],[[{"text":bot.t(9,"menu")}]])
+            await press(bot.t(9,"menu"))
+            bot.languages["8"]="uz"
+            self.assertEqual(bot.office_keyboard(8,"main")["keyboard"],[[{"text":"📥 Save"}]])
+            for retired in ("/trading","📈 Trading","⚙️ Admin panel","/bank","/help","Qo‘shimcha xizmatlar","🎨 Sticker Studio"):
+                await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":14,"text":retired}})
+                self.assertEqual(bot.office_screens[8],"main")
+            await press("⚙️ Admin panel")
+            self.assertEqual(bot.office_screens[9],"admin")
+            self.assertIn("🛡 QARAVUL 24/7",[b["text"] for row in bot.office_keyboard(9,"admin")["keyboard"] for b in row])
 
     async def test_admin_new_panel_and_maintenance_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{
@@ -428,7 +436,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot=Bot(None);bot.languages.update({"9":"uz","8":"ru"});bot.api=AsyncMock(return_value={"message_id":30})
             keys=[b["text"] for row in bot.office_keyboard(9,"admin")["keyboard"] for b in row]
             self.assertNotIn(bot.office_label(9,"archive"),keys)
-            for key in ("sub","stats","services","broadcast","maintenance"):self.assertIn(bot.office_label(9,key),keys)
+            for key in ("sub","stats","broadcast","maintenance"):self.assertIn(bot.office_label(9,key),keys)
             async def press(user,text):
                 await bot.handle({"message":{"chat":{"id":user,"type":"private"},"from":{"id":user,"first_name":"Name"},"text":text}})
             await press(9,bot.office_label(9,"maintenance_on"))
@@ -667,8 +675,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         },clear=True):
             bot=Bot(None);bot.languages["9"]="uz"
             bot.last[9]=Source(time.time(),file_id="sample")
-            bot.office_settings["services"]={"Audio test":"audio","Round test":"note","Save test":"save","Link test":"https://example.test/"}
-            for screen in ("main","save","extra","result","language","admin","archive","subscription","services","remove_service","subscribe","support"):
+            for screen in ("main","save","trading","result","language","admin","archive","subscription","subscribe"):
                 rows=bot.office_keyboard(9,screen)["keyboard"]
                 self.assertTrue(all(1<=len(row)<=3 for row in rows),screen)
                 self.assertTrue(all(not button["text"][0].isalnum() for row in rows for button in row),screen)
@@ -717,43 +724,17 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot=Bot(None)
             ordinary=[b["text"] for row in bot.office_keyboard(8,"main")["keyboard"] for b in row]
             admin=[b["text"] for row in bot.office_keyboard(9,"main")["keyboard"] for b in row]
-            self.assertEqual(ordinary,["📥 Save","🧩 Qosımsha xızmetler","💬 Járdem"])
-            self.assertEqual(len(bot.office_keyboard(9,"main")["keyboard"]),2)
+            self.assertEqual(ordinary,["📥 Save"])
+            self.assertEqual(len(bot.office_keyboard(9,"main")["keyboard"]),1)
             self.assertNotIn(bot.office_label(8,"admin"),ordinary)
             self.assertIn(bot.office_label(9,"admin"),admin)
-            for screen in ("save","extra","support","waiting","admin","archive","subscription","services","stats","result"):
+            for screen in ("save","trading","waiting","admin","archive","subscription","stats","result"):
                 labels=[b["text"] for row in bot.office_keyboard(9,screen)["keyboard"] for b in row]
                 self.assertEqual(labels.count(bot.t(9,"menu")),1,screen)
             bot.languages["8"]="kaa"
             bot.api=AsyncMock(return_value={"message_id":35})
             await bot.handle({"message":{"chat":{"id":8,"type":"private"},"from":{"id":8},"message_id":12,"text":bot.office_label(8,"admin")}})
             self.assertEqual(bot.office_screens[8],"main")
-
-    async def test_office_menu_cleanup_and_support(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
-            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
-        }, clear=True):
-            bot=Bot(None)
-            mids=iter(range(35,42))
-            async def mock_api(method,payload,**kwargs):
-                return {"message_id":next(mids)} if method=="sendMessage" else True
-            bot.languages["8"]="kaa"
-            bot.api=AsyncMock(side_effect=mock_api)
-            await bot.show_screen(8,"main")
-            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":12,"text":bot.office_label(8,"help")}})
-            self.assertEqual(bot.office_screens[8],"support")
-            calls=[(c.args[0],c.args[1]) for c in bot.api.await_args_list]
-            self.assertIn(("deleteMessage",{"chat_id":8,"message_id":12}),calls)
-            self.assertIn(("deleteMessage",{"chat_id":8,"message_id":35}),calls)
-            self.assertLess(next(i for i,(method,payload) in enumerate(calls) if method=="sendMessage" and payload["text"]==bot.office_label(8,"support")),calls.index(("deleteMessage",{"chat_id":8,"message_id":12})))
-            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":13,"text":"2+2"}})
-            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==8 and c.args[1]["text"]==bot.office_label(8,"support_scope") for c in bot.api.await_args_list))
-            self.assertFalse(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 for c in bot.api.await_args_list))
-            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":14,"text":bot.office_label(8,"complaint")}})
-            self.assertEqual(bot.office_screens[8],"complaint_input")
-            await bot.handle({"message":{"chat":{"id":8,"type":"private"},"message_id":15,"text":"Video download error"}})
-            self.assertTrue(any(c.args[0]=="sendMessage" and c.args[1].get("chat_id")==9 and "Video download error" in c.args[1]["text"] for c in bot.api.await_args_list))
-            self.assertEqual(bot.office_screens[8],"support")
 
     async def test_subscription_channel_and_gate(self):
         from office import SUB_REQUEST_ID
@@ -778,19 +759,15 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await bot.subscription_allowed(8,show=False))
             self.assertTrue(await bot.subscription_allowed(9,show=False))
 
-    async def test_admin_custom_service_and_stats_persist(self):
+    async def test_admin_stats_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
         }, clear=True):
             bot=Bot(None);bot.api=AsyncMock(return_value={})
-            bot.languages["9"]="kaa"
-            bot.office_screens[9]="add_service"
-            await bot.office_handle(9,{"text":"MP3 | audio"},"MP3 | audio","mp3")
             bot.track_success(8,"download","instagram.com")
             bot.track_success(8,"download","vm.tiktok.com")
             bot.track_success(7,"telegram_file","")
             restored=Bot(None)
-            self.assertEqual(restored.office_settings["services"]["MP3"],"audio")
             self.assertEqual(restored.stats["users"]["8"],2)
             self.assertEqual(restored.stats["platforms"],{"Instagram":1,"TikTok":1,"Telegram":1})
             self.assertIn("Instagram: 1",restored.stats_text(9))
@@ -860,7 +837,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             restored=Bot(None)
             self.assertEqual(restored.office_messages[8],40)
             bot.api=AsyncMock(side_effect=TelegramError(400,"invalid keyboard"))
-            await bot.show_screen(8,"extra")
+            await bot.show_screen(8,"save")
             self.assertEqual(bot.office_screens[8],"main")
             self.assertEqual(bot.office_messages[8],40)
             bot.api.assert_awaited_once()
