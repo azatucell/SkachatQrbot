@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio, hashlib, html, hmac, json, logging, os, secrets, time
 from pathlib import Path
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 from aiohttp import web
 from ctrader_data import CTraderData, BrokerError, SYMBOLS, private_json, read_dict
 from trading_engine import scan, backtest
@@ -19,7 +19,7 @@ class TradingService:
         self.bot=bot;self.data=bot.data;self.path=self.data/"trading_settings.json"
         saved=read_dict(self.path);self.auto=saved.get("auto") is True; self.history=[x for x in saved.get("history",[]) if isinstance(x,dict) and x.get("symbol") in SYMBOLS][-200:]
         self.broker=CTraderData(bot.session,self.data); self.public_url=os.getenv("TRADING_PUBLIC_URL","").rstrip("/")
-        self.runner=None;self.loop_task=None;self.job=None;self.pending_action="scan";self.latest={};self.tests={};self.code_hash="";self.code_expiry=0;self.sessions={};self.login_attempts=[];self.scan_lock=asyncio.Lock()
+        self.runner=None;self.loop_task=None;self.job=None;self.pending_action="scan";self.latest={};self.tests={};self.code_hash="";self.code_expiry=0;self.sessions={};self.oauth_pending={};self.login_attempts=[];self.scan_lock=asyncio.Lock()
         try:self.cost=max(0.0,min(1000.0,float(os.getenv("TRADING_COST_BPS","5"))))
         except ValueError:self.cost=5.0
 
@@ -36,7 +36,8 @@ class TradingService:
     def status_text(self):
         text="IC Markets · cTrader DEMO\nHolat: "+STATUS[self.broker.status()]
         if self.broker.last_error:text+="\n"+self.broker.last_error
-        if not self.broker.configured:text+="\n1. IC Markets demo cTrader hisob oching.\n2. Open API ilovasini tasdiqlating.\n3. Accounts/view tokenini hostingga kiriting."
+        if not self.broker.configured:text+="\nOpen API ilovasi tasdig‘i va DEMO hisob avtorizatsiyasi kutilmoqda."
+        if self.broker.permission=="trade":text+="\nDEMO savdo ruxsati tasdiqlangan; ijro hali faollashtirilmagan."
         return text+"\n\nFaqat o‘qish; real pul va order yo‘q."
 
     @staticmethod
@@ -146,7 +147,7 @@ class TradingService:
         if request.headers.get("Origin")!=self.public_url:return web.Response(status=403,text="Forbidden")
         form=await request.post();token=self.consume_code(str(form.get("code","")))
         if not token:return web.Response(status=401,text="Kod noto‘g‘ri yoki eskirgan. Telegram botdan yangi kod oling.")
-        response=web.HTTPSeeOther("/trading/");response.set_cookie("trading_session",token,secure=True,httponly=True,samesite="Strict",max_age=1800,path="/trading/");raise response
+        response=web.HTTPSeeOther("/trading/");response.set_cookie("trading_session",token,secure=True,httponly=True,samesite="Lax",max_age=1800,path="/trading/");raise response
 
     def snapshot(self):
         latest={}
@@ -157,7 +158,7 @@ class TradingService:
             if age>2700 or age<900:
                 copy.update(side="WAIT",stop=None,target=None,reason="Stale market data; no current signal.")
             latest[symbol]=copy
-        return {"broker":self.broker.status(),"broker_text":self.status_text(),"auto":self.auto,"symbols":list(SYMBOLS),"latest":latest,"backtests":self.tests,"history":self.history[-50:],"notice":DISCLAIMER}
+        return {"broker":self.broker.status(),"broker_text":self.status_text(),"auto":self.auto,"oauth_ready":self.broker.oauth_ready,"permission":self.broker.permission,"symbols":list(SYMBOLS),"latest":latest,"backtests":self.tests,"history":self.history[-50:],"notice":DISCLAIMER}
 
     async def status_api(self,request):
         if not self.authorized(request):return self.json_response({"error":"Kirish talab qilinadi"},401)
@@ -174,6 +175,43 @@ class TradingService:
         except (ValueError,TypeError,AttributeError):return self.json_response({"error":"Noto‘g‘ri so‘rov"},400)
         except Exception:LOG.warning("Trading dashboard analysis failed");return self.json_response({"error":"Tahlil bajarilmadi"},503)
 
+    @property
+    def oauth_redirect(self):
+        return self.public_url+"/trading/ctrader/callback"
+
+    async def connect_broker(self,request):
+        if not self.authorized(request) or request.headers.get("Origin")!=self.public_url:
+            return web.Response(status=403,text="Forbidden")
+        if not self.broker.oauth_ready:
+            return web.Response(status=503,text="Open API ilovasi tasdig‘i va server sozlamalari kutilmoqda.")
+        session=request.cookies["trading_session"];state=secrets.token_urlsafe(32)
+        # One pending flow per admin session, short-lived and one-use.
+        self.oauth_pending={session:(state,time.monotonic()+300)}
+        params={"client_id":self.broker.client_id,"redirect_uri":self.oauth_redirect,"scope":"trading","product":"web","state":state}
+        raise web.HTTPSeeOther("https://id.ctrader.com/my/settings/openapi/grantingaccess/?"+urlencode(params))
+
+    async def broker_callback(self,request):
+        if not self.authorized(request):
+            return web.Response(status=403,text="Avval Trading saytiga administrator sifatida kiring.")
+        session=request.cookies["trading_session"];pending=self.oauth_pending.pop(session,None)
+        if not pending or time.monotonic()>=pending[1]:
+            return web.Response(status=403,text="Avtorizatsiya eskirgan. Trading saytidan qayta boshlang.")
+        # If the provider echoes state, it must match. Some cTrader flows only
+        # return code. In either case the pending admin session and the exact
+        # single broker DEMO account are required before tokens may be saved.
+        state=request.query.get("state")
+        if state is not None and not hmac.compare_digest(state,pending[0]):
+            return web.Response(status=403,text="Avtorizatsiya mos kelmadi.")
+        if request.query.get("error") or not request.query.get("code"):
+            return web.Response(status=400,text="Ruxsat berilmadi.")
+        try:
+            await self.broker.authorize_code(request.query["code"],self.oauth_redirect)
+        except BrokerError as exc:
+            return web.Response(status=400,text=str(exc))
+        except Exception:
+            return web.Response(status=503,text="Broker ulanishi bajarilmadi.")
+        raise web.HTTPSeeOther("/trading/")
+
     async def logout(self,request):
         if request.headers.get("Origin")!=self.public_url:return web.Response(status=403)
         self.sessions.pop(request.cookies.get("trading_session",""),None);response=web.HTTPSeeOther("/trading/");response.del_cookie("trading_session",path="/trading/");raise response
@@ -185,7 +223,7 @@ class TradingService:
             except web.HTTPException as exc:response=exc
             response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});return response
         app=web.Application(middlewares=[security],client_max_size=4096)
-        app.add_routes([web.get("/",self.root),web.get("/trading/",self.page),web.post("/trading/login",self.login),web.post("/trading/logout",self.logout),web.get("/trading/api/status",self.status_api),web.post("/trading/api/analyze",self.analyze_api)])
+        app.add_routes([web.get("/",self.root),web.get("/trading/",self.page),web.post("/trading/login",self.login),web.post("/trading/logout",self.logout),web.get("/trading/api/status",self.status_api),web.post("/trading/api/analyze",self.analyze_api),web.post("/trading/ctrader/connect",self.connect_broker),web.get("/trading/ctrader/callback",self.broker_callback)])
         return app
 
     async def start(self):
