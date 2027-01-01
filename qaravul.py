@@ -32,17 +32,18 @@ def label(value, fallback="Unknown"):
     return value if ALLOWED_LABEL.fullmatch(value) and not re.search(r"https?://|\d{6,}:[A-Za-z0-9_-]{8,}|@|[A-Za-z0-9_-]{40,}", value) else fallback
 
 
-def event(kind, service, code="", scope="", evidence=""):
+def event(kind, service, code="", scope="", evidence="", stage="", error_code=""):
     if os.getenv(CHILD) != "1":
         return
     payload = {"kind": kind, "service": label(service), "code": label(code, ""),
-               "scope": label(scope, ""), "evidence": label(evidence, "")}
+               "scope": label(scope, ""), "evidence": label(evidence, ""),
+               "stage": label(stage, ""), "error_code": label(error_code, "")}
     with LOCK:
         print(PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
 
 
-def fail(service, code, scope="", evidence=""):
-    event("fail", service, code, scope, evidence)
+def fail(service, code, scope="", evidence="", stage="", error_code=""):
+    event("fail", service, code, scope, evidence,stage,error_code)
 
 
 def recovered(service, scope="", evidence="Verified operation succeeded"):
@@ -91,14 +92,15 @@ class Monitor:
 
     def _notify(self, text, key):
         # Preserve a bounded durable outbox. Identical transitions are deduped.
-        if any(item.get("key") == key for item in self.outbox):
-            return
-        if len(self.outbox) < 200:
-            self.outbox.append({"key": key, "text": text[:1200]})
-        else:
-            self.delivery_status = "outbox_full"
+        with self.lock:
+            if any(item.get("key") == key for item in self.outbox):
+                return
+            if len(self.outbox) < 200:
+                self.outbox.append({"key": key, "text": text[:1200]})
+            else:
+                self.delivery_status = "outbox_full"
 
-    def fail(self, service, code, scope="", evidence="", now=None):
+    def fail(self, service, code, scope="", evidence="", now=None, stage="", error_code=""):
         now = int(time.time() if now is None else now)
         service, code, scope = label(service), label(code), label(scope, "")
         evidence = label(evidence, "")
@@ -114,7 +116,7 @@ class Monitor:
             state = "repairing" if evidence else "detected"
             row = {"id": key, "bot": self.name, "service": service, "code": code,
                    "scope": scope, "state": state, "first_seen": now, "last_seen": now,
-                   "count": 1, "evidence": evidence}
+                   "count": 1, "evidence": evidence, "stage":label(stage,""), "error_code":label(error_code,"")}
             self.active[key] = row
             text = f"🛡 QARAVUL 24/7\n⚠️ XATOLIK ANIQLANDI\nBot: {self.name}\nXizmat: {service}\nXato: {code}"
             if scope:
@@ -152,7 +154,8 @@ class Monitor:
             self.recover("Startup", evidence="Bot ishga tushdi va polling ishladi")
             self.recover("Polling delay", evidence="Telegram polling qayta javob berdi")
         elif kind == "fail":
-            self.fail(payload.get("service"), payload.get("code"), payload.get("scope"), payload.get("evidence"))
+            self.fail(payload.get("service"), payload.get("code"), payload.get("scope"), payload.get("evidence"),
+                      stage=payload.get("stage",""), error_code=payload.get("error_code",""))
         elif kind == "recover":
             self.recover(payload.get("service"), payload.get("scope"), payload.get("evidence"))
 
@@ -288,6 +291,11 @@ def supervise(script, name):
     signal.signal(signal.SIGINT, handle_signal)
     notifier = threading.Thread(target=delivery_loop, args=(monitor, script, stop), daemon=True)
     notifier.start()
+    # The same one-second supervisor maintains a durable repair ledger.
+    # Model calls are in a separate worker and never block heartbeat/alerts.
+    from qaravul_repair import RepairQueue
+    repair = RepairQueue(monitor,script)
+    threading.Thread(target=repair.loop,args=(stop,),daemon=True).start()
     proc = None
     next_start = 0.
     rapid = 0
@@ -352,6 +360,8 @@ def supervise(script, name):
             if now-last_resource>=1:
                 monitor.resource_check()
                 last_resource=now
+            try:repair.ingest()
+            except Exception:pass
             monitor.save()
             stop.wait(1)
     finally:
@@ -368,3 +378,4 @@ def supervise(script, name):
         monitor.save()
         stop.set()
     return 0
+
