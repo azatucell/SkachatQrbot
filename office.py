@@ -101,7 +101,17 @@ def _q_view(local, records, details=False, data_path="."):
         lines.append("Oxirgi jonli tekshiruv: %d soniya oldin"%int(now-float(local_snapshot["checked_at"])))
         lines.append("Avtomatik restart: "+str(local_snapshot.get("restart_count",0)))
         lines.append("Arxivga yuborilishi kutilayotgan xabar: "+str(local_snapshot.get("pending_alerts",0)))
-        if hourly:lines.append("Ikkinchi bot va AI nazorati: soatlik qo‘shimcha tekshiruv.")
+        try:
+            repair_path=Path(os.getenv("QARAVUL_LIVE_PATH") or str(Path(data_path)/"qaravul-live.json")).parent/"qaravul-repair.json"
+            if repair_path.stat().st_size<=262144:
+                repair=json.loads(repair_path.read_text())
+                waiting=sum(x.get("state") in ("queued","transient_review","testing","repairing") for x in repair.get("items",[]) if isinstance(x,dict))
+                lines.append("AI Auto Repair navbati: "+str(waiting))
+                provider=repair.get("provider_status","not_checked")
+                if provider=="connected":lines.append("AI tahlil: ulangan")
+                elif provider in ("HTTP_403","HTTP_401","no_local_ai_key","unavailable"):lines.append("Mahalliy AI: mavjud emas · ChatGPT tekshiruvi")
+        except (OSError,ValueError,TypeError):pass
+        if hourly:lines.append("Ikkinchi bot va AI kod tekshiruvi: soatlik.")
     else:
         lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "jonli tekshiruv mavjud emas"))
         if snapshot:lines.append("Oxirgi tekshiruv: %d daqiqa oldin"%int((now-float(snapshot["checked_at"]))/60))
@@ -681,5 +691,6 @@ class OfficeMixin:
             else:await self.show_screen(user,"waiting",text+"\n\n"+l("link"))
             return True
         return False
+
 
 
