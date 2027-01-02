@@ -186,8 +186,14 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             chat={"type":"private","id":2}
             for idx,mode in enumerate(("720","mp3")):
                 await bot.handle({"message":{"chat":chat,"message_id":10,"text":"youtu.be/jNQXAC9IVRw?t=8"}})
+                await bot.active_downloads[2]
+                await asyncio.sleep(0)
+                bot.handle_link=AsyncMock()
+                await bot.run_job.await_args.args[1](Path(folder))
+                bot.handle_link.assert_awaited_once_with(2,"https://www.youtube.com/watch?v=jNQXAC9IVRw",Path(folder))
                 rows=bot.tell.await_args.kwargs["markup"]["inline_keyboard"]
-                data=next(b["callback_data"] for row in rows for b in row if b["callback_data"].endswith(":"+mode))
+                self.assertEqual(rows[0][0]["url"],"https://vidssave.com/hot-topic?videoType=watch&v=jNQXAC9IVRw")
+                data=next(b["callback_data"] for row in rows for b in row if b.get("callback_data","").endswith(":"+mode))
                 await bot.youtube_pick(3,data,{"chat":chat})
                 self.assertFalse(bot.active_downloads)
                 await bot.handle_callback({"id":"1","from":{"id":2},"message":{"chat":chat,"message_id":11},"data":data})
