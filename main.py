@@ -917,7 +917,7 @@ class Bot(OfficeMixin):
         # The next uploaded media file can be converted to MP3; never obtain
         # audio from the external song catalog.
 
-    async def youtube_menu(self, user, ref):
+    async def youtube_menu(self, user, ref, *, fallback=False):
         if not await self.subscription_allowed(user):
             return
         token = uuid.uuid4().hex[:16]
@@ -933,6 +933,16 @@ class Bot(OfficeMixin):
         prompt = {"uz":"Maksimal sifatni tanlang. Hajmi katta bo‘lsa, sifat avtomatik pasayadi.",
                   "kaa":"Eń joqarı sapasın tańlań. Kólemi úlken bolsa, sapası avtomat tómenleydi.",
                   "ru":"Выберите максимальное качество. Для больших файлов оно снизится автоматически."}
+        web = {"text":"🌐 VidsSave", "url":"https://vidssave.com/hot-topic?videoType=watch&v="+ref}
+        rows.insert(0, [web])
+        if fallback:
+            notice = {
+                "uz":"Videoni chatga yuklab bo‘lmadi. VidsSave tugmasi shu videoni brauzerda ochadi. Pastdagi tugmalar orqali botda qayta urinishingiz mumkin.",
+                "ru":"Не удалось загрузить видео в чат. VidsSave откроет его в браузере. Чтобы повторить в боте, выберите формат ниже.",
+                "kaa":"Videonı chatqa júklew múmkin bolmadı. VidsSave túymesi usı videonı brauzerde ashadı. Botta qayta urınıw ushın format tańlań."
+            }
+            await self.tell(user, notice[self.language(user)], markup={"inline_keyboard":rows})
+            return
         title = "▶️ YouTube"
         if self.session:
             try:
@@ -987,7 +997,7 @@ class Bot(OfficeMixin):
         if await self.replay_instagram_delivery(user, key):
             return
         path = await download_web(url, work, max_bytes=self.max_bytes, height=height or self.height,
-                                  seconds=max(self.duration, 3600) if public_youtube_ref(url) else self.duration, timeout=self.timeout,
+                                  seconds=max(self.duration, 14400) if public_youtube_ref(url) else self.duration, timeout=self.timeout,
                                   allowed=self.allowed_domains, audio=audio)
         if audio:
             converted = await convert_media(path, work, "audio", self.max_bytes, self.timeout)
@@ -1215,6 +1225,12 @@ class Bot(OfficeMixin):
             exit_code = getattr(exc, "exit_code", None)
             LOG.warning("Media job rejected: service=%s stage=%s code=%s reason=%s", service, stage, code, reason)
             await progress.close()
+            ref = getattr(exc, "public_ref", "")
+            if request == "youtube.com" and re.fullmatch(r"[A-Za-z0-9_-]{11}", ref or "") and code in {
+                "platform_auth", "size", "format", "network", "extractor", "empty_response", "timeout"
+            }:
+                await self.youtube_menu(user, ref, fallback=True)
+                return
             apology=self.office_label(user,"apology")
             if code=="protected":apology=self.office_label(user,"protected_help")
             elif request in {"youtube.com","www.youtube.com","m.youtube.com","youtu.be"} and code=="platform_auth":
@@ -1403,7 +1419,10 @@ class Bot(OfficeMixin):
             pending=self.pending_tool.pop(user,None)
             ref = public_youtube_ref(url)
             if ref and not pending:
-                await self.youtube_menu(user,ref)
+                async def youtube_job(work):
+                    await self.handle_link(user, "https://www.youtube.com/watch?v="+ref, work)
+                    await self.youtube_menu(user, ref)
+                await self.start_job(user, youtube_job, "download", "youtube.com")
                 return
             async def link_job(work):
                 await self.handle_link(user,url,work)
