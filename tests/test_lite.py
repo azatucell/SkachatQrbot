@@ -175,6 +175,44 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 await bot.telegram_link(2, -100123456789, 1, Path(folder))
             self.assertEqual([c.args[0] for c in bot.api.await_args_list], ["getChat", "getChatMember"])
 
+    async def test_save_youtube_choices(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder},clear=True):
+            bot=Bot(None)
+            bot.languages["2"]="uz"
+            bot.tell=AsyncMock()
+            bot.api=AsyncMock()
+            bot.run_job=AsyncMock()
+            chat={"type":"private","id":2}
+            for idx,mode in enumerate(("720","mp3")):
+                await bot.handle({"message":{"chat":chat,"message_id":10,"text":"youtu.be/jNQXAC9IVRw?t=8"}})
+                rows=bot.tell.await_args.kwargs["markup"]["inline_keyboard"]
+                data=next(b["callback_data"] for row in rows for b in row if b["callback_data"].endswith(":"+mode))
+                await bot.youtube_pick(3,data,{"chat":chat})
+                self.assertFalse(bot.active_downloads)
+                await bot.handle_callback({"id":"1","from":{"id":2},"message":{"chat":chat,"message_id":11},"data":data})
+                await bot.active_downloads[2]
+                await asyncio.sleep(0)
+                bot.handle_link=AsyncMock()
+                await bot.run_job.await_args.args[1](Path(folder))
+                bot.handle_link.assert_awaited_once_with(2,"https://www.youtube.com/watch?v=jNQXAC9IVRw",Path(folder),
+                                                         audio=mode=="mp3",height=720 if idx==0 else 1080)
+                self.assertNotIn(2,bot.youtube_choices)
+
+    async def test_save_photo_and_archive_write_fallback(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10077777"},clear=True):
+            bot=Bot(None)
+            bot.archive_ready=True
+            bot.api=AsyncMock(side_effect=[{"type":"channel","username":"publictest"},
+                TelegramError(403,"not enough rights to send photos"),
+                {"message_id":3,"photo":[{"file_id":"small"},{"file_id":"full"}]}])
+            await bot.handle_link(2,extract_url("t.me/s/publictest/100?single"),Path(folder))
+            self.assertEqual(bot.last[2].file_id,"full")
+            self.assertEqual(bot.last[2].kind,"photo")
+            self.assertEqual(bot.api.await_args.args[1]["chat_id"],2)
+            self.assertEqual(parse_telegram(extract_url("www.telegram.me/c/123456/11/52")) ,(-100123456,52))
+
     async def test_telegram_forward_keeps_source(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN": "12345:fake", "SKACHATQR_DATA_DIR": folder,
@@ -185,20 +223,20 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot.api.assert_awaited_with("forwardMessage", {"chat_id": 2, "from_chat_id": "@publictest", "message_id": 1})
             self.assertEqual(bot.last[2].file_id, "example")
 
-    async def test_native_one_gib_archive_no_disk_or_reupload(self):
+    async def test_native_two_gib_archive_no_disk_or_reupload(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake", "SKACHATQR_DATA_DIR":folder, "ARCHIVE_CHANNEL_ID":"-10099999999",
         }, clear=True):
             bot=Bot(None)
             bot.archive_ready=True
             bot.api=AsyncMock(side_effect=[{"type":"channel"}, {"status":"member"},
-                {"message_id":99,"document":{"file_id":"giant","file_size":1024*MIB,"file_name":"original.mkv","mime_type":"video/x-matroska"}},
+                {"message_id":99,"document":{"file_id":"giant","file_size":2048*MIB,"file_name":"original.mkv","mime_type":"video/x-matroska"}},
                 {"message_id":100}])
             bot.get_bot_file=AsyncMock()
             bot.send_file=AsyncMock()
             await bot.telegram_link(22,-100123456789,7,Path(folder))
             self.assertEqual([x.args[0] for x in bot.api.await_args_list],["getChat","getChatMember","forwardMessage","copyMessage"])
-            self.assertEqual(bot.last[22].file_size,1024*MIB)
+            self.assertEqual(bot.last[22].file_size,2048*MIB)
             self.assertEqual(bot.last[22].archive_message,99)
             self.assertEqual(bot.last[22].kind,"video")
             self.assertIsNone(bot.last[22].path)
@@ -232,17 +270,17 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(8)["keyboard"] for b in row))
             self.assertFalse(any("request_chat" in b for row in bot.keyboard(9)["keyboard"] for b in row))
             self.assertFalse(any("request_chat" in b for row in bot.office_keyboard(9,"archive")["keyboard"] for b in row))
-            self.assertEqual(len(bot.keyboard(9)["keyboard"]),2)
+            self.assertEqual(len(bot.keyboard(9)["keyboard"]),1)
             self.assertEqual(len(bot.keyboard(8)["keyboard"]),1)
 
-    async def test_attachment_one_gib_uses_only_native_copy(self):
+    async def test_attachment_two_gib_uses_only_native_copy(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ARCHIVE_CHANNEL_ID":"-10012345",
         }, clear=True):
             bot=Bot(None)
             bot.archive_ready=True
             bot.api=AsyncMock(side_effect=[{"message_id":20},{"message_id":21}])
-            msg={"message_id":10,"document":{"file_id":"large","file_size":1024*MIB,"file_name":"a.zip"}}
+            msg={"message_id":10,"document":{"file_id":"large","file_size":2048*MIB,"file_name":"a.zip"}}
             source=bot.source_from_message(msg)
             await bot.accept_attachment(2,msg,source,Path(folder))
             self.assertEqual([x.args[0] for x in bot.api.await_args_list],["copyMessage","copyMessage"])
@@ -383,7 +421,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             for payload in registrations:
                 self.assertEqual([c["command"] for c in payload["commands"]],["start"])
 
-    async def test_save_trading_admin_single_row(self):
+    async def test_save_admin_single_row(self):
         from office import LANG_CHOICES
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "BOT_TOKEN":"12345:fake","SKACHATQR_DATA_DIR":folder,"ADMIN_ID":"9",
@@ -403,7 +441,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle_callback({"id":"x","from":{"id":9},"data":"lang:ru"})
             self.assertEqual(Bot(None).language(9),"uz")
             self.assertEqual([[b["text"] for b in row] for row in bot.office_keyboard(9,"main")["keyboard"]],
-              [["📥 Save","📈 Trading","⚙️ Admin panel"]])
+              [["📥 Save","⚙️ Admin panel"]])
             await press("Save")
             self.assertEqual(bot.office_screens[9],"save")
             keys=[b["text"] for row in bot.office_keyboard(9,"save")["keyboard"] for b in row]
@@ -417,12 +455,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(service,result_keys)
 
             await press("📈 Trading")
-            self.assertEqual(bot.office_screens[9],"trading")
-            self.assertEqual(bot.office_keyboard(9,"trading")["keyboard"][0],[{"text":"📡 Signal tahlili"},{"text":"📊 Tarixiy sinov"}])
-            await press("📡 Signal tahlili")
-            self.assertEqual(bot.office_screens[9],"trading_symbols")
-            await press("🥇 XAU/USD")
-            self.assertEqual(bot.office_screens[9],"trading_symbols")
+            self.assertEqual(bot.office_screens[9],"main")
             await press(bot.t(9,"menu"))
             bot.languages["8"]="uz"
             self.assertEqual(bot.office_keyboard(8,"main")["keyboard"],[[{"text":"📥 Save"}]])
@@ -679,7 +712,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         },clear=True):
             bot=Bot(None);bot.languages["9"]="uz"
             bot.last[9]=Source(time.time(),file_id="sample")
-            for screen in ("main","save","trading","result","language","admin","archive","subscription","subscribe"):
+            for screen in ("main","save","result","language","admin","archive","subscription","subscribe"):
                 rows=bot.office_keyboard(9,screen)["keyboard"]
                 self.assertTrue(all(1<=len(row)<=3 for row in rows),screen)
                 self.assertTrue(all(not button["text"][0].isalnum() for row in rows for button in row),screen)
@@ -732,7 +765,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(bot.office_keyboard(9,"main")["keyboard"]),1)
             self.assertNotIn(bot.office_label(8,"admin"),ordinary)
             self.assertIn(bot.office_label(9,"admin"),admin)
-            for screen in ("save","trading","waiting","admin","archive","subscription","stats","result"):
+            for screen in ("save","waiting","admin","archive","subscription","stats","result"):
                 labels=[b["text"] for row in bot.office_keyboard(9,screen)["keyboard"] for b in row]
                 self.assertEqual(labels.count(bot.t(9,"menu")),1,screen)
             bot.languages["8"]="kaa"
@@ -753,6 +786,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             bot.api.assert_not_awaited()
             await bot.select_subscription(9,{"request_id":SUB_REQUEST_ID,"chat_id":-1006789})
             self.assertEqual(Bot(None).office_settings["subscription"]["channel_id"],"-1006789")
+            self.assertFalse(bot.office_settings["subscription"].get("enabled"))
+            bot.office_settings["subscription"]["enabled"]=True
             bot.api=AsyncMock(side_effect=[{"status":"left"},{"message_id":21}])
             work=AsyncMock()
             await bot.start_job(8,work,"download","instagram.com")

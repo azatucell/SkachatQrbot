@@ -228,7 +228,10 @@ def env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 def extract_url(text: str) -> str | None:
     match = re.search(r"(?:https?|tg)://[^\s<>\u200b\u200c\u200d\uFEFF]+", text or "", re.I)
-    return match.group().rstrip(".,);]") if match else None
+    if match:
+        return match.group().rstrip(".,);]")
+    bare = re.search(r"(?<![\w.@/])(?:(?:www\.)?(?:t\.me|telegram\.me|youtube\.com)|m\.youtube\.com|youtu\.be)/[^\s<>]+",text or "",re.I)
+    return "https://"+bare.group().rstrip(".,);]") if bare else None
 
 
 def parse_shazam_track(url: str) -> int | None:
@@ -300,7 +303,7 @@ def parse_telegram(url: str) -> tuple[str | int, int] | None:
                 if re.fullmatch(r"[A-Za-z0-9_]{1,64}", domain):
                     return "@" + domain, int(post)
             return None
-        if parts.scheme not in {"http", "https"} or parts.hostname not in {"t.me", "telegram.me", "www.t.me"} or parts.port not in (None, 80, 443):
+        if parts.scheme not in {"http", "https"} or parts.hostname not in {"t.me", "telegram.me", "www.t.me", "www.telegram.me"} or parts.port not in (None, 80, 443):
             return None
         segments = [s for s in parts.path.split("/") if s]
         if segments and segments[0] == "s":
@@ -671,6 +674,14 @@ async def download_web(url: str, work: Path, *, max_bytes: int, height: int, sec
         host = (urlsplit(url).hostname or "").lower()
         if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
             cmd += ["--force-ipv4"]
+            cookies = os.getenv("YOUTUBE_COOKIES_FILE","").strip()
+            if cookies and public_youtube_ref(url) and Path(cookies).is_absolute() and Path(cookies).is_file():
+                # Give yt-dlp a private disposable copy so it cannot overwrite the original.
+                jar = attempt / "youtube.cookies"
+                with jar.open("xb") as out, open(cookies,"rb") as src:
+                    jar.chmod(0o600)
+                    shutil.copyfileobj(src,out)
+                cmd += ["--cookies",str(jar)]
         await report_progress("download", 0)
         try:
             public_info = None

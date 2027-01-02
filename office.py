@@ -57,13 +57,13 @@ def channel_from_message(message):
 LEGACY_MAIN = {v[k]: k for v in LABELS.values() for k in ("save","extra","help","admin")}
 for lang, labels in {
  "kaa": {"save":"Save","extra":"Qosımsha xızmetler","help":"Járdem","admin":"Admin panel",
-         "save_intro":"Save — media xızmetleri\n\nInstagram — Reels hám videolardı júklew.\nTikTok — videolardı júklew.\nYouTube — videolardı júklew.\nTelegram — ruqsatlı post hám fayllardı júklew.\nSuper Download — basqa saytlardan media júklew.\nAudio — videodan dawıstı ajıratıw.\nDomalaq video — Telegram video xabarı.\nShazam — videodaǵı qosıqtı tanıw.\n\nSilteme yamasa media jiberiń.",
+         "save_intro":"Save — media xızmetleri\n\nInstagram — Reels hám videolardı júklew.\nTikTok — videolardı júklew.\nYouTube — video sapasın yamasa MP3 tańlań.\nTelegram — 2 GB ǵa shekem video, kino yamasa súwret. Ruqsatlı post siltemesin jiberiń.\nSuper Download — basqa saytlardan media júklew.\nAudio — videodan dawıstı ajıratıw.\nDomalaq video — Telegram video xabarı.\nShazam — videodaǵı qosıqtı tanıw.\n\nSilteme yamasa media jiberiń.",
          "song_title":"🎵 Tabılǵan qosıqlar","song_related":"Basqa variant","song_select":"Qosıqtı tańlań.","song_listen":"Rásmiy muzikada ashıw","song_no_link":"Rásmiy silteme tabılmadı.","song_expired":"Bul tańlaw eskirgen. Qosıqtı qayta tanıń."},
  "uz": {"save":"Save","extra":"Qo‘shimcha xizmatlar","help":"Yordam","admin":"Admin panel",
-        "save_intro":"Save — media xizmatlari\n\nInstagram — Reels va videolarni yuklash.\nTikTok — videolarni yuklash.\nYouTube — videolarni yuklash.\nTelegram — ruxsatli post va fayllarni yuklash.\nSuper Download — boshqa saytlardan media yuklash.\nAudio — videodan audioni ajratish.\nDumaloq video — Telegram video xabari.\nShazam — videodagi qo‘shiqni aniqlash.\n\nHavola yoki media yuboring.",
+        "save_intro":"Save — media xizmatlari\n\nInstagram — Reels va videolarni yuklash.\nTikTok — videolarni yuklash.\nYouTube — video sifati yoki MP3 ni tanlang.\nTelegram — 2 GB gacha video, kino yoki rasm. Ruxsatli post havolasini yuboring.\nSuper Download — boshqa saytlardan media yuklash.\nAudio — videodan audioni ajratish.\nDumaloq video — Telegram video xabari.\nShazam — videodagi qo‘shiqni aniqlash.\n\nHavola yoki media yuboring.",
         "song_title":"🎵 Topilgan qo‘shiqlar","song_related":"Boshqa variant","song_select":"Qo‘shiqni tanlang.","song_listen":"Rasmiy musiqa sahifasi","song_no_link":"Rasmiy havola topilmadi.","song_expired":"Bu tanlov eskirgan. Qo‘shiqni qayta aniqlang."},
  "ru": {"save":"Save","extra":"Доп. услуги","help":"Помощь","admin":"Админ-панель",
-        "save_intro":"Save — медиауслуги\n\nInstagram — загрузка Reels и видео.\nTikTok — загрузка видео.\nYouTube — загрузка видео.\nTelegram — загрузка доступных постов и файлов.\nSuper Download — медиа с других сайтов.\nАудио — извлечение звука из видео.\nКруглое видео — видеосообщение Telegram.\nShazam — распознавание песни из видео.\n\nОтправьте ссылку или медиа.",
+        "save_intro":"Save — медиауслуги\n\nInstagram — загрузка Reels и видео.\nTikTok — загрузка видео.\nYouTube — выберите качество видео или MP3.\nTelegram — видео, фильмы и фото до 2 ГБ. Пришлите ссылку на доступный пост.\nSuper Download — медиа с других сайтов.\nАудио — извлечение звука из видео.\nКруглое видео — видеосообщение Telegram.\nShazam — распознавание песни из видео.\n\nОтправьте ссылку или медиа.",
         "song_title":"🎵 Найденные песни","song_related":"Другой вариант","song_select":"Выберите песню.","song_listen":"Официальная страница музыки","song_no_link":"Официальная ссылка не найдена.","song_expired":"Этот выбор устарел. Распознайте песню снова."}
 }.items(): LABELS[lang].update(labels)
 
@@ -121,13 +121,10 @@ for lang,copy in {
 
 LANG_CHOICES = {"🇺🇿 O‘zbekcha":"uz", "🌐 Qaraqalpaqsha":"kaa", "🇷🇺 Русский":"ru"}
 LANG_INPUT = {**LANG_CHOICES, "O‘zbekcha":"uz","Qaraqalpaqsha":"kaa","Русский":"ru"}
-RETIRED_COMMANDS = {"/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin","/help","/bank","/extra","/studio","/support","/complaint"}
-for labels in LABELS.values():
-    labels["trading"]="📈 Trading"
-MENU_KEYS=(*MENU_KEYS,"trading")
-RETIRED_LABELS={v[k] for v in LABELS.values() for k in ("extra","help","services","new","remove")} | {k for k,v in LEGACY_MAIN.items() if v in {"extra","help","services","new","remove"}} | {"🏦 Bank tahlili (AI)","🏦 Bank analizi (AI)","🏦 Анализ банка (AI)","🕵️ Privacy Studio","💬 Caption Studio","🎨 Sticker Studio","🧩 Photo Puzzle","🎞 GIF Maker","📝 Adminga shikoyat","📝 Adminǵa shaǵım","📝 Жалоба администратору"}
+RETIRED_COMMANDS = {"/trading","/lang","/language","/kaa","/uz","/ru","/goal","/signalstats","/debug","/admin","/help","/bank","/extra","/studio","/support","/complaint"}
+RETIRED_LABELS={"📈 Trading"} | {v[k] for v in LABELS.values() for k in ("extra","help","services","new","remove")} | {k for k,v in LEGACY_MAIN.items() if v in {"extra","help","services","new","remove"}} | {"🏦 Bank tahlili (AI)","🏦 Bank analizi (AI)","🏦 Анализ банка (AI)","🕵️ Privacy Studio","💬 Caption Studio","🎨 Sticker Studio","🧩 Photo Puzzle","🎞 GIF Maker","📝 Adminga shikoyat","📝 Adminǵa shaǵım","📝 Жалоба администратору"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","trading","trading_symbols","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance"}
+ADMIN_SCREENS = {"admin","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -339,9 +336,7 @@ class OfficeMixin:
         if screen in ADMIN_SCREENS and not self.is_admin(user):
             screen="main"
         if screen=="main":
-            rows=[[l("save"),l("trading"),l("admin")]] if self.is_admin(user) else [[l("save")]]
-        elif screen in {"trading","trading_symbols"}:
-            return self.trading.keyboard(screen)
+            rows=[[l("save"),l("admin")]] if self.is_admin(user) else [[l("save")]]
         elif screen=="save":
             rows=[]  # Save is a service overview; media actions appear after delivery.
         elif screen=="result":
@@ -391,7 +386,7 @@ class OfficeMixin:
         if self.is_admin(user) and screen not in {"broadcast_input","broadcast_preview"}:self.broadcast_pending=None
         l=lambda k:self.office_label(user,k)
         if text is None:
-            text={"main":l("intro"),"save":l("save_intro"),"trading":"📈 AZATBEY SIGNAL LAB\n\n"+self.trading.status_text(),"result":l("pick"),
+            text={"main":l("intro"),"save":l("save_intro"),"result":l("pick"),
                   "language":"Tilni tanlang / Til tańlań / Выберите язык","admin":l("admin"),"waiting":l("link"),
                   "stats":self.stats_text(user) if screen=="stats" and self.is_admin(user) else "",
                   "broadcast_input":l("broadcast_prompt"),"maintenance":l("maintenance_stopped") if self.office_settings.get("maintenance") else l("maintenance_running"),
@@ -494,8 +489,6 @@ class OfficeMixin:
             if screen=="archive_manual":await self.select_archive(user,{"request_id":self._archive_request,"chat_id":candidate})
             else:await self.select_subscription(user,{"request_id":SUB_REQUEST_ID,"chat_id":candidate})
             return True
-        if screen in {"trading","trading_symbols"} and await self.trading.handle(user,screen,message,text,command):
-            return True
         if not message.get("text"):return False
         if command=="/start" or command=="/menu" or text==self.t(user,"menu"):
             if text and message.get("text"):self.defer_ui_press(user,message.get("message_id"))
@@ -512,17 +505,16 @@ class OfficeMixin:
         keys={v[k]:k for v in LABELS.values() for k in MENU_KEYS}
         keys={**LEGACY_MAIN,**keys}
         action=keys.get(text)
-        if command in {"/status","/errors","/trading"}:
-            action={"/status":"status","/errors":"errors","/trading":"trading"}[command]
+        if command in {"/status","/errors"}:
+            action={"/status":"status","/errors":"errors"}[command]
         if action or text in PLATFORMS:
             self.defer_ui_press(user,message.get("message_id"))
-            if action in {"admin","trading","archive","sub","stats","toggle","status","errors","manual","broadcast","maintenance","maintenance_on","maintenance_off"} and not self.is_admin(user):
+            if action in {"admin","archive","sub","stats","toggle","status","errors","manual","broadcast","maintenance","maintenance_on","maintenance_off"} and not self.is_admin(user):
                 await self.show_screen(user,"main")
                 return True
             if action=="save" or text in PLATFORMS:
                 if not await self.subscription_allowed(user):return True
             if action=="save":await self.show_screen(user,"save")
-            elif action=="trading":await self.show_screen(user,"trading")
             elif action=="admin":await self.show_screen(user,"admin")
             elif action=="archive":await self.show_screen(user,"admin")
             elif action=="sub":await self.show_screen(user,"subscription")

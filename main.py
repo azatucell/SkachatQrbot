@@ -22,6 +22,7 @@ import aiohttp
 from dotenv import dotenv_values
 
 from media import (
+    public_youtube_ref,
     AUDIO_EXT, DEFAULT_DOMAINS, MIB, MediaError, VIDEO_EXT, checked_file, convert_media,
     download_web, env_int, extract_url, parse_telegram, run_bounded, PROGRESS, report_progress,
     ensure_iphone_video, probe_media, duration_of, public_instagram_ref, normalize_platform_url, parse_shazam_track,
@@ -30,7 +31,6 @@ from media import (
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
 from office import OfficeMixin
 from subscription_files import ChannelFiles, active
-from trading import TradingService
 from public_ui import public_text
 
 ROOT = Path(__file__).resolve().parent
@@ -246,7 +246,7 @@ class Bot(OfficeMixin):
         self.init_office(read_json, atomic_json, BUTTONS, UI, ARCHIVE_REQUEST_ID)
         self.sub_files=ChannelFiles(self.data/"subscription",lambda:active(self.office_settings["subscription"]),
                                     self.is_admin,self.raw_api,self.language)
-        self.trading = TradingService(self)
+        self.youtube_choices = {}
 
     async def api(self, method: str, payload: dict | aiohttp.FormData | None = None,
                   *, timeout: int = 45) -> Any:
@@ -651,6 +651,8 @@ class Bot(OfficeMixin):
             async with self.user_client() as client:
                 chat=await client.get_chat(peer)
                 chat_kind=getattr(getattr(chat,"type",None),"value",getattr(chat,"type",None))
+                if str(getattr(chat,"id",None)) == str(self.archive) and user != self.admin:
+                    raise MediaError("Private archive access denied.","telegram_access")
                 if chat_kind not in {"channel","supergroup"}:
                     raise MediaError("Only channel posts are supported.","telegram_access")
                 if getattr(chat,"has_protected_content",False):
@@ -694,6 +696,9 @@ class Bot(OfficeMixin):
         except Exception as exc:
             # Do not expose session credentials or attempt download-and-upload
             # when Telegram rejects native forwarding.
+            if type(exc).__name__ in {"SessionRevoked","AuthKeyUnregistered","SessionExpired"}:
+                self.session_string = ""
+                raise MediaError("Telegram session expired.","telegram_access",reason="TG_SESSION_REVOKED") from None
             if type(exc).__name__ in {"ChatForwardsRestricted","ProtectedContent"}:
                 raise MediaError("Protected post.","protected",reason="FORWARD_RESTRICTED") from None
             raise MediaError("Authorized Telegram session cannot transfer this post.","telegram_access",reason="TG_SESSION_ACCESS") from None
@@ -711,6 +716,8 @@ class Bot(OfficeMixin):
                 if await self.permitted_mtproto_archive(user,peer,msg_id):return
                 raise MediaError("Private channel access unavailable.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
             chat = {}
+        if str(chat.get("id")) == str(self.archive) and user != self.admin:
+            raise MediaError("Private archive access denied.", "telegram_access")
         if chat.get("has_protected_content"):
             raise MediaError("Protected post.", "protected", reason="FORWARD_RESTRICTED")
         # Private channel/group: verify the requesting user's actual membership.
@@ -730,13 +737,17 @@ class Bot(OfficeMixin):
             detail = exc.detail.lower()
             if "forwards restricted" in detail or "forwards_restricted" in detail or "protected" in detail:
                 raise MediaError("Protected post.", "protected", reason="FORWARD_RESTRICTED") from None
-            if "can't be forwarded" in detail or "cannot be forwarded" in detail:
+            if exc.code in {400,403} and any(x in detail for x in ("not enough rights to send","chat_write_forbidden","have no rights to send")) and archive:
+                forwarded = await self.api("forwardMessage", {"chat_id": user, "from_chat_id": peer, "message_id": msg_id})
+                target, archive = user, None
+            elif "can't be forwarded" in detail or "cannot be forwarded" in detail:
                 raise MediaError("Telegram cannot forward this post.", "telegram_access", reason="FORWARD_NOT_AVAILABLE") from None
-            if exc.code in {400, 403}:
+            elif exc.code in {400, 403}:
                 if any(reason in detail for reason in ("chat not found","message to forward not found","bot is not a member","bot was kicked","channel_private","not enough rights")):
                     if await self.permitted_mtproto_archive(user,peer,msg_id):return
                 raise MediaError("Telegram post inaccessible.", "telegram_access", reason="CHANNEL_ACCESS_REQUIRED") from None
-            raise
+            else:
+                raise
         source = self.source_from_message(forwarded, peer=peer)
         mid = int(forwarded.get("message_id") or 0)
         if not source.file_id or forwarded.get("has_protected_content") or forwarded.get("paid_media"):
@@ -760,6 +771,7 @@ class Bot(OfficeMixin):
         # including very large documents, without a host upload/download.
         self.remember(user, source)
         if source.is_mp3:
+            original_audio = forwarded.get("audio") or {}
             self.index_uploaded_mp3(user,source,original_audio.get("title"),original_audio.get("performer"))
 
     @staticmethod
@@ -905,7 +917,62 @@ class Bot(OfficeMixin):
         # The next uploaded media file can be converted to MP3; never obtain
         # audio from the external song catalog.
 
-    async def handle_link(self, user: int, url: str, work: Path, audio: bool = False) -> None:
+    async def youtube_menu(self, user, ref):
+        if not await self.subscription_allowed(user):
+            return
+        token = uuid.uuid4().hex[:16]
+        now = time.monotonic()
+        self.youtube_choices = {u:v for u,v in self.youtube_choices.items() if v[0] > now}
+        if len(self.youtube_choices) >= 1000:
+            self.youtube_choices.pop(next(iter(self.youtube_choices)))
+        self.youtube_choices[user] = (now + 900, token, ref)
+        def button(label, value):
+            return {"text":label, "callback_data":f"yt:{token}:{value}"}
+        rows = [[button(f"≤ {q}p", q) for q in sorted({self.height, min(720,self.height), min(360,self.height)}, reverse=True)],
+                [button("🎧 MP3", "mp3")]]
+        prompt = {"uz":"Maksimal sifatni tanlang. Hajmi katta bo‘lsa, sifat avtomatik pasayadi.",
+                  "kaa":"Eń joqarı sapasın tańlań. Kólemi úlken bolsa, sapası avtomat tómenleydi.",
+                  "ru":"Выберите максимальное качество. Для больших файлов оно снизится автоматически."}
+        title = "▶️ YouTube"
+        if self.session:
+            try:
+                async with self.session.get("https://www.youtube.com/oembed",
+                        params={"url":"https://www.youtube.com/watch?v="+ref,"format":"json"},
+                        allow_redirects=False, timeout=aiohttp.ClientTimeout(total=2)) as resp:
+                    if resp.status == 200:
+                        info = await resp.json()
+                        title += "\n"+str(info["title"])[:140]+"\n"+str(info.get("author_name",""))[:80]
+            except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError):
+                pass
+        if self.youtube_choices.get(user, (0,None))[1] == token:
+            await self.tell(user,title+"\n\n"+prompt[self.language(user)],markup={"inline_keyboard":rows})
+
+    async def youtube_pick(self, user, data, message):
+        chat = message.get("chat") or {}
+        if chat.get("type") != "private" or chat.get("id") != user:
+            return
+        _, token, mode = (data.split(":") + ["",""])[:3]
+        expires, current, ref = self.youtube_choices.get(user, (0,None,None))
+        if token != current or expires <= time.monotonic():
+            await self.tell(user,self.office_label(user,"link"))
+            return
+        if mode not in {"mp3",str(self.height),"720","360"}:
+            return
+        url = "https://www.youtube.com/watch?v="+ref
+        audio = mode == "mp3"
+        quality = self.height if audio else min(int(mode), self.height)
+        async def download(work):
+            await self.handle_link(user,url,work,audio=audio,height=quality)
+        previous = self.active_downloads.get(user)
+        await self.start_job(user,download,"audio" if audio else "download","youtube.com")
+        if previous is None and user in self.active_downloads:
+            self.youtube_choices.pop(user,None)
+            try:
+                await self.api("deleteMessage",{"chat_id":user,"message_id":message["message_id"]})
+            except (TelegramError,KeyError,aiohttp.ClientError,TimeoutError):
+                pass
+
+    async def handle_link(self, user: int, url: str, work: Path, audio: bool = False, *, height=None) -> None:
         track_id=parse_shazam_track(url)
         if track_id:
             await self.lookup_shazam_track(user,track_id,work)
@@ -919,8 +986,8 @@ class Bot(OfficeMixin):
         key = self.instagram_delivery_key(user, url, audio)
         if await self.replay_instagram_delivery(user, key):
             return
-        path = await download_web(url, work, max_bytes=self.max_bytes, height=self.height,
-                                  seconds=self.duration, timeout=self.timeout,
+        path = await download_web(url, work, max_bytes=self.max_bytes, height=height or self.height,
+                                  seconds=max(self.duration, 3600) if public_youtube_ref(url) else self.duration, timeout=self.timeout,
                                   allowed=self.allowed_domains, audio=audio)
         if audio:
             converted = await convert_media(path, work, "audio", self.max_bytes, self.timeout)
@@ -1214,6 +1281,9 @@ class Bot(OfficeMixin):
         if self.maintenance_active(user):
             await self.show_screen(user,"maintenance_notice")
             return
+        if data.startswith("yt:"):
+            await self.youtube_pick(user,data,callback.get("message") or {})
+            return
         if data.startswith(("broadcast_send:","broadcast_cancel:")):
             chat=(callback.get("message") or {}).get("chat") or {}
             if chat.get("type")=="private" and chat.get("id")==user:
@@ -1331,6 +1401,10 @@ class Bot(OfficeMixin):
         if url:
             self.pending_shazam_upload.discard(user)
             pending=self.pending_tool.pop(user,None)
+            ref = public_youtube_ref(url)
+            if ref and not pending:
+                await self.youtube_menu(user,ref)
+                return
             async def link_job(work):
                 await self.handle_link(user,url,work)
                 if pending:await self.transform(user,work,pending)
@@ -1429,11 +1503,7 @@ async def main() -> None:
     # Limit connections and avoid a second Telegram service on the host.
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=5, limit_per_host=4)) as session:
         bot = Bot(session)
-        await bot.trading.start()
-        try:
-            await bot.poll()
-        finally:
-            await bot.trading.stop()
+        await bot.poll()
 
 
 if __name__ == "__main__":
