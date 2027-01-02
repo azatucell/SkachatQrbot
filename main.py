@@ -38,6 +38,7 @@ from media import (
 
 from bot_extras import EXTRA, Progress, error_text, safe_traceback, progress_bar, format_job_error
 from office import OfficeMixin
+from subscription_files import Pair
 from trading import TradingService
 from public_ui import public_text
 
@@ -252,10 +253,17 @@ class Bot(OfficeMixin):
             if child.is_file() and not child.is_symlink():
                 child.unlink(missing_ok=True)
         self.init_office(read_json, atomic_json, BUTTONS, UI, ARCHIVE_REQUEST_ID)
+        self.pair = Pair(self.data/"bot_pair.sqlite3",1,self.is_admin,self.raw_api,self.language) if os.getenv("PAIR_SYNC_SECRET") else None
         self.trading = TradingService(self)
 
     async def api(self, method: str, payload: dict | aiohttp.FormData | None = None,
                   *, timeout: int = 45) -> Any:
+        result=await self.raw_api(method,payload,timeout=timeout)
+        if getattr(self,"pair",None):
+            self.pair.delivered(method,payload,result)
+        return result
+
+    async def raw_api(self,method,payload=None,*,timeout=45):
         params = {"data": payload} if isinstance(payload, aiohttp.FormData) else {"json": payload or {}}
         async with self.session.post(f"https://api.telegram.org/bot{self.token}/{method}",
                                      timeout=aiohttp.ClientTimeout(total=timeout), **params) as response:
@@ -1258,6 +1266,21 @@ class Bot(OfficeMixin):
                 await self.tell(user, summary, markup={"inline_keyboard": [[{"text": "Copy error", "copy_text": {"text": summary[:256]}}]]})
 
     async def handle(self, update: dict) -> None:
+        if getattr(self,"pair",None):
+            if "my_chat_member" in update:
+                return self.pair.block(update["my_chat_member"])
+            cb=update.get("callback_query") or {}
+            msg=cb.get("message") or update.get("message") or {}
+            uid=(cb or msg).get("from",{}).get("id")
+            if uid and msg.get("chat",{}).get("type")=="private" and uid==msg["chat"]["id"]:
+                start=(msg.get("text") or "").strip().partition(" ")[0].split("@")[0]=="/start"
+                required=self.pair.gate(uid,start and not cb)
+                if cb and (required or cb.get("data")=="pair_check"):
+                    try:await self.api("answerCallbackQuery",{"callback_query_id":cb["id"]})
+                    except TelegramError:pass
+                if required:return await self.api("sendMessage",required)
+                if cb.get("data")=="pair_check":
+                    return await self.show_screen(uid,"main" if str(uid) in self.languages else "language",greet=True)
         if update.get("channel_post"):
             await self.handle_channel_post(update["channel_post"])
             return
@@ -1378,12 +1401,13 @@ class Bot(OfficeMixin):
         LOG.info("Archive configured=%s, private channel posting ready=%s", bool(self.archive), self.archive_ready)
         await self.api("deleteWebhook", {"drop_pending_updates": False})
         await self.clear_bot_commands()
+        if self.pair:self.pair_worker=asyncio.create_task(self.pair.work())
         offset = 0
         try:
             while True:
                 try:
                     updates = await self.api("getUpdates", {"offset": offset, "timeout": 25,
-                                                            "allowed_updates": ["message", "callback_query", "channel_post"]})
+                                                            "allowed_updates": ["message", "callback_query", "channel_post", "my_chat_member"]})
                     q_pulse()
                     for update in updates:
                         offset = int(update["update_id"]) + 1
