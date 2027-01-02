@@ -18,6 +18,7 @@ class Files:
         self.sql("""CREATE TABLE IF NOT EXISTS deliveries(
             id INTEGER PRIMARY KEY, uid INTEGER, mid INTEGER, sent INTEGER,
             method TEXT, payload TEXT, hidden INTEGER DEFAULT 0, UNIQUE(uid,mid))""")
+        self.sql("CREATE TABLE IF NOT EXISTS notices(uid INTEGER PRIMARY KEY, joined INTEGER)")
         self.sql("CREATE INDEX IF NOT EXISTS expiry ON deliveries(hidden,sent)")
 
     def sql(self, statement, args=()):
@@ -61,7 +62,7 @@ class Files:
             (uid,int(joined),int(time.time())-WINDOW))
 
     async def reconcile(self, uid, joined, request, link, valid, lang="uz"):
-        changed = 0
+        self.sql("DELETE FROM notices WHERE uid=? AND joined<>?",(uid,int(joined)))
         failed = False
         for row,mid,method,raw in self.pending(uid,joined):
             if not valid():
@@ -76,18 +77,19 @@ class Files:
                         failed = True
                         continue
                     self.sql("UPDATE deliveries SET hidden=1 WHERE id=?",(row,))
-                changed += 1
+                self.sql("INSERT OR REPLACE INTO notices VALUES(?,?)",(uid,int(joined)))
                 if joined:
                     await asyncio.sleep(1.05)
             except Exception as exc:
                 failed = True
                 LOG.warning("Subscription file operation: %s",type(exc).__name__)
-        if changed and valid():
+        if valid() and self.sql("SELECT 1 FROM notices WHERE uid=? AND joined=?",(uid,int(joined))):
             text,button = notices(lang,joined)
             params = dict(chat_id=uid,text=text)
             if not joined:
                 params["reply_markup"]={"inline_keyboard":[[{"text":button,"url":link}]]}
             await request("sendMessage",params)
+            self.sql("DELETE FROM notices WHERE uid=? AND joined=?",(uid,int(joined)))
         return failed
 
 import os
@@ -102,7 +104,7 @@ def notices(lang,joined):
     labels={
         "uz":("Ikkinchi botni bloklaganingiz sababli ushbu chatdan fayllar olib tashlandi. Blokdan chiqarib, «Start»ni bossangiz, olib tashlangan fayllarni qayta yuboramiz.",
               "Obunangiz tiklandi. Fayllaringiz qayta yuborildi. Rahmat!", "Botni qayta ishga tushirish"),
-        "kaa":("Ekinshi bottı bloklaǵanıńız sebepli bul chattan fayllar óshirildi. Bloktan shıǵarıp, «Start»tı bassаńız, óshirilgen fayllardı qayta jiberemiz.",
+        "kaa":("Ekinshi bottı bloklaǵanıńız sebepli bul chattan fayllar óshirildi. Bloktan shıǵarıp, «Start»tı bassańız, óshirilgen fayllardı qayta jiberemiz.",
                "Fayllarıńız qayta jiberildi. Raxmet!", "Bottı qayta iske túsiriw"),
         "ru":("Вы заблокировали второй бот, поэтому из этого чата удалены файлы. Разблокируйте бот и нажмите «Старт», чтобы получить удалённые файлы снова.",
               "Подписка восстановлена. Файлы отправлены повторно. Спасибо!", "Запустить бот снова")}
@@ -162,6 +164,17 @@ class Pair(Files):
         return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[
             [{"text":"▶️ @"+name,"url":self.link}],[{"text":"✅ "+{"ru":"Проверить","kaa":"Tekseriw"}.get(lang,"Tekshirish"),"callback_data":"pair_check"}]]}}
 
+    async def checked_gate(self,uid,start,wait):
+        required=self.gate(uid,start)
+        if required and wait and self.state(uid)[0]==1:
+            # The partner may still be waiting for the next two-second exchange.
+            for _ in range(12):
+                await asyncio.sleep(.25)
+                required=self.gate(uid)
+                if not required:
+                    break
+        return required
+
     def delivered(self,method,data,result):
         if method not in MEDIA and method!="copyMessage":return
         try:
@@ -169,7 +182,7 @@ class Pair(Files):
             if not uid.isdigit() or self.admin(int(uid)):return
             self.remember(method,data,result)
             if self.state(int(uid))[1]==-1:
-                self.sql("UPDATE users SET due=1 WHERE uid=?",(int(uid),))
+                self.sql("UPDATE users SET due=1,retries=0 WHERE uid=?",(int(uid),))
         except Exception as exc:
             LOG.warning("File record failed: %s",type(exc).__name__)
 
@@ -233,16 +246,27 @@ class Pair(Files):
         sync=asyncio.create_task(self.sync_loop()) if not self.side else None
         while True:
             await asyncio.sleep(.5)
-            rows=self.sql("SELECT uid,remote,retries,rev,seen FROM users WHERE due BETWEEN 1 AND ? LIMIT 25",(int(time.time()),))
-            for uid,remote,retries,rev,seen in rows:
-                failed=False
-                try:
-                    if remote and not self.admin(uid) and self.state(uid)==(1,remote):
-                        failed=await self.reconcile(uid,remote==1,self.request,self.link,
-                            lambda:self.state(uid)==(1,remote),self.language(uid))
-                except Exception as exc:
-                    LOG.warning("Pair processing delayed: %s",type(exc).__name__)
-                    failed=True
-                due=int(time.time())+30*(retries+1) if failed and retries<4 else 0
-                self.sql("UPDATE users SET due=?,retries=retries+1 WHERE uid=? AND rev=? AND seen=?",
-                         (due,uid,rev,seen))
+            try:
+                await self.process_due()
+            except sqlite3.Error as exc:
+                LOG.warning("Pair storage retry: %s",type(exc).__name__)
+                await asyncio.sleep(2)
+
+    async def process_due(self):
+        rows=self.sql("SELECT uid,remote,retries,rev,seen FROM users WHERE due BETWEEN 1 AND ? LIMIT 25",(int(time.time()),))
+        for uid,remote,retries,rev,seen in rows:
+            # Reserve this version. A concurrent delivery sets due=1 again.
+            claimed=self.sql("UPDATE users SET due=? WHERE uid=? AND rev=? AND seen=? AND due BETWEEN 1 AND ? RETURNING uid",
+                             (int(time.time())+60,uid,rev,seen,int(time.time())))
+            if not claimed:continue
+            failed=False
+            try:
+                if remote and not self.admin(uid) and self.state(uid)==(1,remote):
+                    failed=await self.reconcile(uid,remote==1,self.request,self.link,
+                        lambda:self.state(uid)==(1,remote),self.language(uid))
+            except Exception as exc:
+                LOG.warning("Pair processing delayed: %s",type(exc).__name__)
+                failed=True
+            due=int(time.time())+30*(retries+1) if failed and retries<4 else 0
+            self.sql("UPDATE users SET due=?,retries=retries+1 WHERE uid=? AND rev=? AND seen=? AND due>1",
+                     (due,uid,rev,seen))

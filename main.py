@@ -1273,9 +1273,12 @@ class Bot(OfficeMixin):
             msg=cb.get("message") or update.get("message") or {}
             uid=(cb or msg).get("from",{}).get("id")
             if uid and msg.get("chat",{}).get("type")=="private" and uid==msg["chat"]["id"]:
-                start=(msg.get("text") or "").strip().partition(" ")[0].split("@")[0]=="/start"
-                required=self.pair.gate(uid,start and not cb)
-                if cb and (required or cb.get("data")=="pair_check"):
+                text=(msg.get("text") or "").strip() if not cb else ""
+                command,_,arg=text.partition(" ")
+                start=command.split("@")[0]=="/start"
+                check=cb.get("data")=="pair_check"
+                required=await self.pair.checked_gate(uid,start,check or (start and arg=="pair"))
+                if cb and (required or check):
                     try:await self.api("answerCallbackQuery",{"callback_query_id":cb["id"]})
                     except TelegramError:pass
                 if required:return await self.api("sendMessage",required)
