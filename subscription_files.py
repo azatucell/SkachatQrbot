@@ -92,181 +92,82 @@ class Files:
             self.sql("DELETE FROM notices WHERE uid=? AND joined=?",(uid,int(joined)))
         return failed
 
-import os
-import hmac
-import secrets
-import urllib.request
-
-URL = "https://j0m6k3le5h.apps.bot-hosting.cloud/bot-subscription"
-NAMES = ("KinozoneQrbot","SkachatQr_bot")
-
 def notices(lang,joined):
     labels={
-        "uz":("Ikkinchi botni bloklaganingiz sababli ushbu chatdan fayllar olib tashlandi. Blokdan chiqarib, «Start»ni bossangiz, olib tashlangan fayllarni qayta yuboramiz.",
-              "Obunangiz tiklandi. Fayllaringiz qayta yuborildi. Rahmat!", "Botni qayta ishga tushirish"),
-        "kaa":("Ekinshi bottı bloklaǵanıńız sebepli bul chattan fayllar óshirildi. Bloktan shıǵarıp, «Start»tı bassańız, óshirilgen fayllardı qayta jiberemiz.",
-               "Fayllarıńız qayta jiberildi. Raxmet!", "Bottı qayta iske túsiriw"),
-        "ru":("Вы заблокировали второй бот, поэтому из этого чата удалены файлы. Разблокируйте бот и нажмите «Старт», чтобы получить удалённые файлы снова.",
-              "Подписка восстановлена. Файлы отправлены повторно. Спасибо!", "Запустить бот снова")}
+        "uz":("Majburiy kanaldan chiqqaningiz sababli bot yuborgan fayllar chatdan olib tashlandi. Qayta a’zo bo‘lsangiz, olib tashlangan fayllarni yana yuboramiz.",
+              "Obunangiz tiklandi. Fayllaringiz qayta yuborildi. Rahmat!", "Kanalga qayta a’zo bo‘lish"),
+        "kaa":("Májbúriy kanaldan shıqqanıńız sebepli bot jibergen fayllar chattan óshirildi. Qayta aǵza bolsańız, olardı qayta jiberemiz.",
+               "Fayllarıńız qayta jiberildi. Raxmet!", "Qayta aǵza bolıw"),
+        "ru":("Вы вышли из обязательного канала. Мы удалили из чата файлы бота и пришлём их снова, когда вы подпишетесь.",
+              "Подписка восстановлена. Файлы отправлены повторно. Спасибо!", "Подписаться снова")}
     values=labels.get(lang,labels["uz"])
     return values[int(joined)],values[2]
 
-class Pair(Files):
-    def __init__(self,path,side,admin,request,language=lambda uid:"uz"):
-        super().__init__(path)
-        self.side,self.admin,self.request,self.language=side,admin,request,language
-        self.key=os.getenv("PAIR_SYNC_SECRET","").encode()
-        self.link="https://t.me/"+NAMES[1-side]+"?start=pair"
-        self.sql("""CREATE TABLE IF NOT EXISTS users(
-            uid INTEGER PRIMARY KEY, local INTEGER DEFAULT 0, remote INTEGER DEFAULT 0,
-            rev INTEGER DEFAULT 0, seen INTEGER DEFAULT 0, due INTEGER DEFAULT 0,
-            retries INTEGER DEFAULT 0)""")
-        self.sql("CREATE INDEX IF NOT EXISTS jobs ON users(due)")
-        self.sql("CREATE INDEX IF NOT EXISTS revisions ON users(rev)")
-        self.sql("CREATE INDEX IF NOT EXISTS received ON users(seen)")
-        self.sql("CREATE TABLE IF NOT EXISTS sync(id INTEGER PRIMARY KEY, ack INTEGER)")
-        self.sql("INSERT OR IGNORE INTO sync VALUES(1,0)")
-        self.nonces={}
-        self.online=False
 
-    def state(self,uid):
-        rows=self.sql("SELECT local,remote FROM users WHERE uid=?",(uid,))
-        return rows[0] if rows else (0,0)
+def active(sub):
+    channel=str(sub.get("channel_id") or "")
+    link=str(sub.get("join_url") or "")
+    if (sub.get("enabled") is True and channel.startswith("-100") and
+            channel[4:].isdigit() and link.startswith("https://t.me/") and sub.get("session")):
+        return channel,link,str(sub["session"])
 
-    def local(self,uid,value):
-        if uid<=0 or self.state(uid)[0]==value:
-            return
-        self.sql("""INSERT INTO users(uid,local,rev,due)
-            VALUES(?,?,(SELECT COALESCE(MAX(rev),0)+1 FROM users),1)
-            ON CONFLICT(uid) DO UPDATE SET local=excluded.local,rev=excluded.rev,due=1,retries=0""",
-            (uid,value))
 
-    def block(self,event):
-        chat=event["chat"]
-        if chat.get("type")=="private" and event["new_chat_member"]["status"] in ("kicked","left"):
-            self.local(chat["id"],-1)
+def member(data):
+    return data.get("status") in ("member","administrator","creator") or (
+        data.get("status")=="restricted" and data.get("is_member") is True)
 
-    def gate(self,uid,start=False):
-        if self.admin(uid):
-            return
-        if start:
-            self.local(uid,1)
-        local,peer=self.state(uid)
-        if local==1 and peer==1:
-            return
-        lang=self.language(uid)
-        if local!=1:
-            return {"chat_id":uid,"text":{"ru":"Нажмите /start","kaa":"/start buyrıǵın basıń"}.get(lang,"Avval /start ni bosing.")}
-        name=NAMES[1-self.side]
-        text={"ru":f"Запустите @{name} кнопкой «Старт». Затем вернитесь сюда.",
-              "kaa":f"@{name} botında «Start»tı basıń. Soń bul jerge qaytıń."}.get(lang,
-              f"Davom etish uchun @{name} botiga o‘ting va «Start»ni bosing. So‘ng shu chatga qayting.")
-        return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[
-            [{"text":"▶️ @"+name,"url":self.link}],[{"text":"✅ "+{"ru":"Проверить","kaa":"Tekseriw"}.get(lang,"Tekshirish"),"callback_data":"pair_check"}]]}}
 
-    async def checked_gate(self,uid,start,wait):
-        required=self.gate(uid,start)
-        if required and wait and self.state(uid)[0]==1:
-            # The partner may still be waiting for the next two-second exchange.
-            for _ in range(12):
-                await asyncio.sleep(.25)
-                required=self.gate(uid)
-                if not required:
-                    break
-        return required
+class ChannelFiles:
+    def __init__(self,path,config,admin,request,language=lambda uid:"uz"):
+        self.path,self.config,self.admin,self.request,self.language=path,config,admin,request,language
+        self.jobs={}
 
-    def delivered(self,method,data,result):
+    def files(self,config):
+        import hashlib
+        suffix=hashlib.sha256(repr(config).encode()).hexdigest()[:32]
+        return Files(str(self.path)+"."+suffix+".sqlite3")
+
+    def delivered(self,method,params,result):
         if method not in MEDIA and method!="copyMessage":return
         try:
-            uid=str((result.get("chat") or {}).get("id") or (data.get("chat_id") if isinstance(data,dict) else ""))
+            config=self.config()
+            if not config:return
+            data=params if isinstance(params,dict) else {}
+            uid=str((result.get("chat") or {}).get("id") or data.get("chat_id",""))
             if not uid.isdigit() or self.admin(int(uid)):return
-            self.remember(method,data,result)
-            if self.state(int(uid))[1]==-1:
-                self.sql("UPDATE users SET due=1,retries=0 WHERE uid=?",(int(uid),))
+            self.files(config).remember(method,params,result)
         except Exception as exc:
-            LOG.warning("File record failed: %s",type(exc).__name__)
+            LOG.warning("Subscription record failed: %s",type(exc).__name__)
 
-    def packet(self):
-        ack=self.sql("SELECT ack FROM sync")[0][0]
-        rows=self.sql("SELECT uid,local,rev FROM users WHERE rev>? ORDER BY rev LIMIT 50",(ack,))
-        return {"rows":rows,"seen":self.sql("SELECT COALESCE(MAX(seen),0) FROM users")[0][0]}
+    def event(self,event):
+        config=self.config()
+        if not config or str(event["chat"]["id"])!=config[0]:return
+        after=event["new_chat_member"]
+        user=after["user"]
+        if user.get("is_bot") or self.admin(user["id"]):return
+        if member(event["old_chat_member"])!=member(after):
+            self.jobs[user["id"]]=(config,time.monotonic(),0)
 
-    def accept(self,packet):
-        with closing(sqlite3.connect(self.path)) as db,db:
-            for uid,value,rev in packet["rows"]:
-                if value not in (1,-1) or type(uid)!=int or uid<=0:raise ValueError()
-                db.execute("""INSERT INTO users(uid,remote,seen,due) VALUES(?,?,?,1)
-                    ON CONFLICT(uid) DO UPDATE SET remote=excluded.remote,seen=excluded.seen,
-                    due=1,retries=0 WHERE excluded.seen>users.seen""",(uid,value,rev))
-            db.execute("UPDATE sync SET ack=?",(packet["seen"],))
-        if not self.online:
-            LOG.info("Bot pair synchronization online")
-            self.online=True
-
-    def sign(self,body):
-        return hmac.digest(self.key,body,"sha256").hex()
-
-    async def endpoint(self,request):
-        from aiohttp import web
-        raw=await request.read()
-        if len(self.key)<32 or not hmac.compare_digest(self.sign(raw),request.headers.get("X-Pair","")):
-            raise web.HTTPForbidden()
-        packet=json.loads(raw)
-        now=time.time()
-        self.nonces={k:v for k,v in self.nonces.items() if v>now}
-        nonce=packet["nonce"]
-        if abs(now-packet["ts"])>60 or nonce in self.nonces:raise web.HTTPForbidden()
-        self.nonces[nonce]=now+125
-        self.accept(packet)
-        response=json.dumps(dict(self.packet(),nonce=nonce)).encode()
-        return web.Response(body=response,headers={"X-Pair":self.sign(response)})
-
-    def exchange(self):
-        nonce=secrets.token_hex(16)
-        raw=json.dumps(dict(self.packet(),nonce=nonce,ts=int(time.time()))).encode()
-        req=urllib.request.Request(URL,raw,{"X-Pair":self.sign(raw),"Content-Type":"application/json"})
-        with urllib.request.urlopen(req,timeout=8) as response:
-            body=response.read(8192)
-            if not hmac.compare_digest(self.sign(body),response.headers.get("X-Pair","")):
-                raise ValueError()
-            packet=json.loads(body)
-            if packet["nonce"]!=nonce:raise ValueError()
-            self.accept(packet)
-
-    async def sync_loop(self):
-        while True:
-            try:await asyncio.to_thread(self.exchange)
-            except Exception as exc:
-                if self.online:LOG.warning("Pair sync delayed: %s",type(exc).__name__)
-                self.online=False
-            await asyncio.sleep(2 if self.online else 10)
+    async def process(self,uid,config):
+        if config!=self.config() or self.admin(uid):return
+        files=self.files(config)
+        if not files.sql("SELECT 1 FROM deliveries WHERE uid=? LIMIT 1",(uid,)):return
+        state=await self.request("getChatMember",dict(chat_id=config[0],user_id=uid))
+        if state.get("status") not in ("left","kicked","restricted","creator","administrator","member"):return
+        valid=lambda: uid not in self.jobs and config==self.config()
+        if valid():
+            return await files.reconcile(uid,member(state),self.request,config[1],valid,self.language(uid))
 
     async def work(self):
-        if len(self.key)<32:raise RuntimeError("Pair secret missing")
-        sync=asyncio.create_task(self.sync_loop()) if not self.side else None
         while True:
             await asyncio.sleep(.5)
-            try:
-                await self.process_due()
-            except sqlite3.Error as exc:
-                LOG.warning("Pair storage retry: %s",type(exc).__name__)
-                await asyncio.sleep(2)
-
-    async def process_due(self):
-        rows=self.sql("SELECT uid,remote,retries,rev,seen FROM users WHERE due BETWEEN 1 AND ? LIMIT 25",(int(time.time()),))
-        for uid,remote,retries,rev,seen in rows:
-            # Reserve this version. A concurrent delivery sets due=1 again.
-            claimed=self.sql("UPDATE users SET due=? WHERE uid=? AND rev=? AND seen=? AND due BETWEEN 1 AND ? RETURNING uid",
-                             (int(time.time())+60,uid,rev,seen,int(time.time())))
-            if not claimed:continue
-            failed=False
-            try:
-                if remote and not self.admin(uid) and self.state(uid)==(1,remote):
-                    failed=await self.reconcile(uid,remote==1,self.request,self.link,
-                        lambda:self.state(uid)==(1,remote),self.language(uid))
-            except Exception as exc:
-                LOG.warning("Pair processing delayed: %s",type(exc).__name__)
-                failed=True
-            due=int(time.time())+30*(retries+1) if failed and retries<4 else 0
-            self.sql("UPDATE users SET due=?,retries=retries+1 WHERE uid=? AND rev=? AND seen=? AND due>1",
-                     (due,uid,rev,seen))
+            for uid in list(self.jobs):
+                config,due,attempt=self.jobs[uid]
+                if due>time.monotonic():continue
+                del self.jobs[uid]
+                try:
+                    if not await self.process(uid,config):continue
+                except Exception as exc:
+                    LOG.warning("Subscription event failed: %s",type(exc).__name__)
+                if attempt<4:
+                    self.jobs.setdefault(uid,(config,time.monotonic()+15*(attempt+1),attempt+1))

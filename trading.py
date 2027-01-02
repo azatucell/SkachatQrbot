@@ -224,7 +224,6 @@ class TradingService:
             response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"});return response
         app=web.Application(middlewares=[security],client_max_size=4096)
         app.add_routes([web.get("/",self.root),web.get("/trading/",self.page),web.post("/trading/login",self.login),web.post("/trading/logout",self.logout),web.get("/trading/api/status",self.status_api),web.post("/trading/api/analyze",self.analyze_api),web.post("/trading/ctrader/connect",self.connect_broker),web.get("/trading/ctrader/callback",self.broker_callback)])
-        if getattr(self.bot,"pair",None):app.router.add_post("/bot-subscription",self.bot.pair.endpoint)
         return app
 
     async def start(self):
