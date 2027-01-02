@@ -431,7 +431,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bot.office_screens[8],"main")
             await press("⚙️ Admin panel")
             self.assertEqual(bot.office_screens[9],"admin")
-            self.assertIn("🛡 QARAVUL 24/7",[b["text"] for row in bot.office_keyboard(9,"admin")["keyboard"] for b in row])
+            self.assertNotIn("🛡 QARAVUL 24/7",[b["text"] for row in bot.office_keyboard(9,"admin")["keyboard"] for b in row])
 
     async def test_admin_new_panel_and_maintenance_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,{

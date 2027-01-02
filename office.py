@@ -14,149 +14,6 @@ import os
 from pathlib import Path
 
 
-# Qaravul admin view: read-only, never treats historical errors as a completed repair.
-_Q_MENU = "🛡 QARAVUL 24/7"
-_Q_DETAIL = "🛠 Tuzatish holati"
-_Q_BACK = "⬅️ Admin ofis"
-_Q_BOTS = {"SkachatQr": "317c4d06-5202-4df6-ba54-0b8c6db35d2a",
-           "KinoZoneQR": "52f652c9-0d81-40ba-889f-28ee0add3f0f"}
-
-def _q_text(value):
-    return re.sub(r"[^A-Za-z0-9 _./:\-ʻ‘’]", "?", str(value))[:100]
-
-def _q_view(local, records, details=False, data_path="."):
-    import shutil
-    from urllib.request import Request, urlopen
-    now = time.time()
-    rows = []
-    for record in records:
-        try:
-            record = dict(record)
-            if 0 <= now-float(record.get("updated", record.get("time", 0))) <= 86400:
-                rows.append(record)
-        except (TypeError, ValueError):
-            continue
-    rows.sort(key=lambda r:float(r.get("updated",r.get("time",0))), reverse=True)
-    lines = [_Q_MENU]
-    state_path=Path(os.getenv("QARAVUL_STATUS_PATH","data/qaravul-status.json"))
-    snapshot={}
-    try:
-        if state_path.stat().st_size <= 131072:
-            parsed=json.loads(state_path.read_text())
-            if isinstance(parsed,dict) and 0<=now-float(parsed.get("checked_at",0))<=(4500 if parsed.get("mode")=="scheduled_hourly" else 120):
-                snapshot=parsed
-    except (OSError,ValueError,TypeError):
-        pass
-    local_snapshot={}
-    try:
-        live_path=Path(os.getenv("QARAVUL_LIVE_PATH") or str(Path(data_path)/"qaravul-live.json"))
-        if live_path.stat().st_size <= 524288:
-            live=json.loads(live_path.read_text())
-            if isinstance(live,dict) and live.get("bot")==local and 0<=now-float(live.get("checked_at",0))<=10:
-                local_snapshot=live
-    except (OSError,ValueError,TypeError):pass
-    bots=snapshot.get("bots",{})
-    if not isinstance(bots,dict):bots={}
-    key = os.getenv("QARAVUL_READ_KEY", "").strip()
-    for name, ident in _Q_BOTS.items():
-        state = "Online (joriy bot)" if name == local else "Tekshirilmagan"
-        entry=bots.get(name,{})
-        if isinstance(entry,dict) and name!=local:
-            state={"running":"Online (oxirgi tekshiruv)","offline":"Offline","starting":"Ishga tushmoqda","installing":"O‘rnatilmoqda","stopping":"To‘xtamoqda"}.get(entry.get("state"),state)
-        if key:
-            try:
-                req = Request("https://bot-hosting.net/api/v1/deployments/"+ident,
-                              headers={"Authorization":"Bearer "+key})
-                with urlopen(req,timeout=3) as response:
-                    obj=json.load(response)
-                obj=obj.get("deployment",obj)
-                raw=obj.get("state","unknown")
-                state={"running":"Online","offline":"Offline","starting":"Ishga tushmoqda",
-                       "installing":"O‘rnatilmoqda","stopping":"To‘xtamoqda"}.get(raw,"Tekshirilmagan")
-            except Exception:
-                state += " (hosting API javob bermadi)"
-        if name==local and local_snapshot:
-            state={"running":"Online · jonli nazorat","starting":"Ishga tushmoqda","restarting":"Qayta ishga tushmoqda","stopped":"To‘xtagan"}.get(local_snapshot.get("state"),state)
-        lines.append(name+": "+state)
-    try:
-        usage=shutil.disk_usage(data_path)
-        lines.append("Disk: %.0f%% band"%(100*usage.used/usage.total))
-    except (OSError,ZeroDivisionError):
-        lines.append("Disk: tekshirilmagan")
-    try:
-        cur=Path("/sys/fs/cgroup/memory.current").read_text().strip()
-        cap=Path("/sys/fs/cgroup/memory.max").read_text().strip()
-        lines.append("RAM: %d / %s MB"%(int(cur)//1048576,str(int(cap)//1048576) if cap.isdigit() else "?"))
-    except (OSError,ValueError):
-        lines.append("RAM: tekshirilmagan")
-    incidents=snapshot.get("incidents",[])
-    incidents=[x for x in incidents if isinstance(x,dict) and x.get("state") in
-               {"detected","testing","repairing","deploying","blocked"}] if isinstance(incidents,list) else []
-    hourly=snapshot.get("mode")=="scheduled_hourly"
-    if local_snapshot:
-        own=local_snapshot.get("incidents",[])
-        own=[x for x in own if isinstance(x,dict) and x.get("state") in {"detected","repairing","blocked"}] if isinstance(own,list) else []
-        incidents=[x for x in incidents if x.get("bot")!=local]+own
-        lines.append("Qaravul agenti: 24/7 · har 1 soniya")
-        lines.append("Oxirgi jonli tekshiruv: %d soniya oldin"%int(now-float(local_snapshot["checked_at"])))
-        lines.append("Avtomatik restart: "+str(local_snapshot.get("restart_count",0)))
-        lines.append("Arxivga yuborilishi kutilayotgan xabar: "+str(local_snapshot.get("pending_alerts",0)))
-        try:
-            repair_path=Path(os.getenv("QARAVUL_LIVE_PATH") or str(Path(data_path)/"qaravul-live.json")).parent/"qaravul-repair.json"
-            if repair_path.stat().st_size<=262144:
-                repair=json.loads(repair_path.read_text())
-                waiting=sum(x.get("state") in ("queued","transient_review","testing","repairing") for x in repair.get("items",[]) if isinstance(x,dict))
-                lines.append("AI Auto Repair navbati: "+str(waiting))
-                provider=repair.get("provider_status","not_checked")
-                if provider=="connected":lines.append("AI tahlil: ulangan")
-                elif provider=="models_available":lines.append("AI modellari: mavjud · tahlil hali sinovdan o‘tmagan")
-                elif provider=="not_checked":lines.append("AI: tekshiruv kutilmoqda")
-                elif provider in ("HTTP_403","HTTP_401","no_local_ai_key","unavailable"):lines.append("Mahalliy AI: mavjud emas · ChatGPT tekshiruvi")
-        except (OSError,ValueError,TypeError):pass
-        try:
-            health_path=live_path.parent/"qaravul-health.json"
-            health=json.loads(health_path.read_text()) if health_path.stat().st_size<32768 else {}
-            checks=health.get("checks",{})
-            age=int(now-float(health.get("checked_at",0)))
-            if 0<=age<=1100 and checks:
-                passed=sum(v=="ok" for v in checks.values())
-                failed=sum(v not in ("ok","deferred_busy") for v in checks.values())
-                pending=sum(v=="deferred_busy" for v in checks.values())
-                lines.append("Amaliy nazorat: %d/%d OK · %d xato · %d kutilmoqda"%(passed,len(checks),failed,pending))
-                if details:
-                    for k,v in checks.items():lines.append("  "+_q_text(k)+": "+_q_text(v))
-            else:lines.append("Amaliy nazorat: navbatda yoki eskirgan")
-        except (OSError,ValueError,TypeError):lines.append("Amaliy nazorat: navbatda")
-        release=local_snapshot.get("release",{})
-        lines.append("Versiya: "+({"healthy":"barqaror","waiting_for_poll":"sinovda","startup_check_failed":"tiklash tekshiruvi kerak"}.get(release.get("state"),"tekshirilmagan")))
-        if details:
-            for k,v in list(local_snapshot.get("service_results",{}).items())[-8:]:
-                if isinstance(v,dict):lines.append("So‘rov: "+_q_text(k)+" · OK "+str(v.get("ok",0))+" · xato "+str(v.get("error",0)))
-        if hourly:lines.append("Ikkinchi bot va AI kod tekshiruvi: soatlik.")
-    else:
-        lines.append("Qaravul agenti: "+("Soatlik AI nazorati" if hourly else "heartbeat faol" if snapshot else "jonli tekshiruv mavjud emas"))
-        if snapshot:lines.append("Oxirgi tekshiruv: %d daqiqa oldin"%int((now-float(snapshot["checked_at"]))/60))
-        if hourly:lines.append("Jonli nazorat tasdiqlanmagan; soatlik tekshiruv mavjud.")
-    lines.append("Faol xatoliklar: "+(str(len(incidents)) if snapshot or local_snapshot else "tekshirilmagan"))
-    lines.append("Oxirgi 24 soat ("+local+"): "+str(len(rows))+" xatolik guruhi")
-    if details:
-        for item in incidents[:5]:
-            lines.append("\n"+_q_text(item.get("bot",""))+" · "+_q_text(item.get("service",""))+
-                         "\nHolat: "+_q_text(item.get("state",""))+" · "+_q_text(item.get("code","")))
-            loc=item.get("location",{})
-            if loc:lines.append("Kod: "+_q_text(loc.get("file",""))+":"+_q_text(loc.get("line",""))+" "+_q_text(loc.get("function","")))
-        for item in rows[:5]:
-            lines.append("\nQayd etilgan: "+_q_text(item.get("service",""))+
-                         " · "+_q_text(item.get("reason",item.get("kind",item.get("code",""))))+
-                         "\nTakror: "+_q_text(item.get("count",1)))
-        for item in (local_snapshot.get("recent",[]) or [])[-3:]:
-            if isinstance(item,dict):
-                lines.append("\n✅ Tiklanish: "+_q_text(item.get("service",""))+" · "+_q_text(item.get("code","")))
-        if not incidents and not rows and not local_snapshot.get("recent"):
-            lines.append("Yaqinda qayd etilgan xatolik yo‘q.")
-    return "\n".join(lines), bool(incidents or rows)
-
-
 LOG = logging.getLogger("skachatqr.office")
 SUB_REQUEST_ID = 73422
 GREETING = "Assalomu alaykum va rahmatullohi va barokatuh!"
@@ -270,7 +127,7 @@ for labels in LABELS.values():
 MENU_KEYS=(*MENU_KEYS,"trading")
 RETIRED_LABELS={v[k] for v in LABELS.values() for k in ("extra","help","services","new","remove")} | {k for k,v in LEGACY_MAIN.items() if v in {"extra","help","services","new","remove"}} | {"🏦 Bank tahlili (AI)","🏦 Bank analizi (AI)","🏦 Анализ банка (AI)","🕵️ Privacy Studio","💬 Caption Studio","🎨 Sticker Studio","🧩 Photo Puzzle","🎞 GIF Maker","📝 Adminga shikoyat","📝 Adminǵa shaǵım","📝 Жалоба администратору"}
 PLATFORMS = ("Instagram","TikTok","YouTube","Telegram","Super Download")
-ADMIN_SCREENS = {"admin","trading","trading_symbols","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance","qaravul"}
+ADMIN_SCREENS = {"admin","trading","trading_symbols","archive","subscription","stats","admin_errors","archive_manual","subscription_manual","broadcast_input","broadcast_preview","maintenance"}
 
 def platform_name(request, service):
     host = (request or "").lower().rstrip(".")
@@ -492,7 +349,7 @@ class OfficeMixin:
         elif screen=="language":
             rows=self.rows_of_three(list(LANG_CHOICES))
         elif screen in {"admin","archive","archive_manual"}:
-            rows=[[l("sub"),l("stats")],[l("broadcast"),l("maintenance")],[_Q_MENU]]
+            rows=[[l("sub"),l("stats")],[l("broadcast"),l("maintenance")]]
         elif screen=="maintenance":
             rows=[[l("maintenance_off") if self.office_settings.get("maintenance") else l("maintenance_on")]]
         elif screen=="subscription":
@@ -605,25 +462,10 @@ class OfficeMixin:
             await self.show_screen(user,"subscription",self.office_label(user,"sub_bad"))
 
 
-    async def qaravul_panel(self,user,details=False):
-        if not self.is_admin(user):return
-        text,errors=await asyncio.to_thread(_q_view,"SkachatQr",list(self.errors.values()),details,self.data)
-        rows=[[_Q_MENU]]
-        if errors:rows.append([_Q_DETAIL])
-        rows.append([_Q_BACK])
-        markup={"keyboard":[[{"text":x} for x in row] for row in rows],"resize_keyboard":True,"is_persistent":True}
-        await self.show_screen(user,"qaravul",text,markup=markup)
-
     async def office_handle(self,user,message,text,command):
         """Only handles menu presses or a screen-specific text input."""
         screen=self.office_screens.get(user,"main")
         l=lambda k:self.office_label(user,k)
-        if message.get("text") and text in {_Q_MENU,_Q_DETAIL,_Q_BACK} and (screen=="qaravul" or text!=_Q_BACK):
-            if self.is_admin(user) and screen in {"admin","qaravul"}:
-                self.defer_ui_press(user,message.get("message_id"))
-                if text==_Q_BACK:await self.show_screen(user,"admin")
-                else:await self.qaravul_panel(user,text==_Q_DETAIL)
-            return True
         shared=message.get("chat_shared")
         if shared and shared.get("request_id")==SUB_REQUEST_ID:
             self.defer_ui_press(user,message.get("message_id"))
